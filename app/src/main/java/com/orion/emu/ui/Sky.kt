@@ -284,6 +284,10 @@ private fun rememberSkyFrame(animate: Boolean): MutableLongState {
 
 @Composable
 fun OrionSky(modifier: Modifier = Modifier) {
+    if (SoftWetLook) {
+        SoftAndWetBackdrop(LocalSoftAndWet.current, activeSoftWetWallpaper(), modifier)
+        return
+    }
     val context = LocalContext.current
     val accent = Amber
     val observer = remember { Astronomy.observer() }
@@ -351,6 +355,12 @@ fun orionNext(time: Long, observer: Astronomy.Observer, rising: Boolean): Long? 
 /** The sky at rest, as a background that is drawn once. */
 @Composable
 fun Modifier.nightSky(): Modifier {
+    if (SoftWetLook) {
+        val wp = activeSoftWetWallpaper()
+        return drawWithCache {
+            onDrawBehind { drawSoftWetNightSky(wp) }
+        }
+    }
     val accent = Amber
     val context = LocalContext.current
     val still = remember { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }

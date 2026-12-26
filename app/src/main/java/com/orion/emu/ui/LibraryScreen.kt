@@ -445,7 +445,7 @@ private fun BoxScope.Badges(game: Game, fetching: Boolean, newer: Boolean, statu
     if (game.info.favourite) Box(
         Modifier.align(Alignment.TopEnd).padding(8.dp).size(28.dp).clip(CircleShape).background(Color(0xA6101012)),
         contentAlignment = Alignment.Center,
-    ) { Icon(Icons.Star, "Favourite", Modifier.size(17.dp), tint = Amber) }
+    ) { Icon(Icons.Star, "Favourite", Modifier.size(17.dp), tint = if (SoftWetLook) SoftWetGold else Amber) }
 }
 
 /** Marks a game that came from a store: Steam (which also starts it), GOG or Epic. */
