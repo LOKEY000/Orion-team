@@ -138,18 +138,26 @@ import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeChild
 import com.orion.emu.widget.GlassPainter
 
-/** Orion uses true black; Expressive uses a dark canvas tinted by the selected accent. */
-val Night: Color get() = if (isM3Expressive) ExpressiveCanvas else Color(0xFF000000)
+/** Orion uses true black; Minimal uses a tinted dark surface; Soft & Wet uses deep Stand obsidian/coastal slate. */
+val Night: Color get() = if (isSoftWet) {
+    if (activeWallpaper.value == SoftWetWallpaper.COASTAL) SoftWetPalette.CoastalNight else SoftWetPalette.Night
+} else if (isM3Expressive) ExpressiveCanvas else Color(0xFF000000)
 const val ORION_ACCENT_PREFERENCE = "orion_accent_color"
 const val ORION_LOOK_PREFERENCE = "orion_look"
 const val ORION_AMOLED_PREFERENCE = "orion_amoled"
 const val ORION_FOLLOW_SYSTEM_PREFERENCE = "orion_follow_system"
 const val ORION_FONT_SCALE_PREFERENCE = "orion_font_scale"
 const val ORION_UI_SCALE_PREFERENCE = "orion_ui_scale"
+const val SOFT_WET_WALLPAPER_PREFERENCE = "orion_soft_wet_wallpaper"
+const val SOFT_WET_BUBBLES_PREFERENCE = "orion_soft_wet_bubbles"
+const val SOFT_WET_BUBBLE_INTENSITY_PREFERENCE = "orion_soft_wet_bubble_intensity"
 const val FONT_SCALE_MIN = 0.8f
 const val FONT_SCALE_MAX = 1.4f
 const val UI_SCALE_MIN = 0.8f
 const val UI_SCALE_MAX = 1.25f
+const val BUBBLE_INTENSITY_MIN = 0.25f
+const val BUBBLE_INTENSITY_MAX = 2.0f
+const val BUBBLE_INTENSITY_DEFAULT = 1.0f
 
 enum class OrionAccent(
     val key: String,
@@ -175,10 +183,20 @@ enum class OrionAccent(
 
 enum class OrionLook(val key: String, val title: String, val description: String) {
     ORION("orion", "Orion", "Orion's original look"),
-    M3_EXPRESSIVE("m3_expressive", "Minimal", "A clean, solid look matched to your selected color");
+    M3_EXPRESSIVE("m3_expressive", "Minimal", "A clean, solid look matched to your selected color"),
+    SOFT_AND_WET("soft_wet", "Soft & Wet", "Obsidian & Coastal Stand wallpaper, frosted sea-teal glass, and floating soap bubbles");
 
     companion object {
         fun fromKey(key: String?): OrionLook = entries.firstOrNull { it.key == key } ?: ORION
+    }
+}
+
+enum class SoftWetWallpaper(val key: String, val title: String) {
+    OBSIDIAN("obsidian", "Obsidian"),
+    COASTAL("coastal", "Coastal");
+
+    companion object {
+        fun fromKey(key: String?): SoftWetWallpaper = entries.firstOrNull { it.key == key } ?: OBSIDIAN
     }
 }
 
@@ -189,6 +207,9 @@ private val activeFollowSystem = mutableStateOf(false)
 private val activeFontScale = mutableStateOf(1f)
 private val activeUiScale = mutableStateOf(1f)
 private val activeDynamicPalette = mutableStateOf<DynamicPalette?>(null)
+private val activeWallpaper = mutableStateOf(SoftWetWallpaper.OBSIDIAN)
+private val activeBubbles = mutableStateOf(true)
+private val activeBubbleIntensity = mutableStateOf(BUBBLE_INTENSITY_DEFAULT)
 
 /** The Android 12+ Material You palette, read from the framework's dynamic color resources. */
 private data class DynamicPalette(
@@ -202,6 +223,13 @@ private data class DynamicPalette(
 )
 
 private val isM3Expressive get() = activeLook.value == OrionLook.M3_EXPRESSIVE
+private val isSoftWet get() = activeLook.value == OrionLook.SOFT_AND_WET
+val SoftWetLook: Boolean get() = isSoftWet
+val SoftWetGold: Color get() = SoftWetPalette.Gold
+internal fun activeSoftWetWallpaper(): SoftWetWallpaper = activeWallpaper.value
+internal fun softWetBubblesEnabled(): Boolean = activeBubbles.value
+internal fun softWetBubbleIntensity(): Float = activeBubbleIntensity.value
+
 private val isAmoled get() = activeAmoled.value
 private val dynamicPalette get() = if (activeFollowSystem.value) activeDynamicPalette.value else null
 private val DefaultSurfaceBase = Color(0xFF101116)
@@ -224,10 +252,10 @@ private val ExpressiveCanvas get() = if (isAmoled) Color(0xFF000000) else tonalS
 private val ExpressiveSurface get() = if (isAmoled) tonalSurface(AmoledSurfaceBase, Amber, 0.06f) else tonalSurface(SurfaceLowBase, Amber, 0.12f)
 private val ExpressiveSurfaceRaised get() = if (isAmoled) tonalSurface(AmoledSurfaceRaised, AmberLight, 0.08f) else tonalSurface(SurfaceHighBase, AmberLight, 0.16f)
 
-val Amber get() = dynamicPalette?.primary ?: activeAccent.value.primary
-val AmberLight get() = dynamicPalette?.light ?: activeAccent.value.light
-val AmberDeep get() = dynamicPalette?.deep ?: activeAccent.value.deep
-val OnAmber get() = dynamicPalette?.onAccent ?: activeAccent.value.onAccent
+val Amber get() = if (isSoftWet) SoftWetPalette.Aqua else (dynamicPalette?.primary ?: activeAccent.value.primary)
+val AmberLight get() = if (isSoftWet) SoftWetPalette.AquaLight else (dynamicPalette?.light ?: activeAccent.value.light)
+val AmberDeep get() = if (isSoftWet) SoftWetPalette.AquaDeep else (dynamicPalette?.deep ?: activeAccent.value.deep)
+val OnAmber get() = if (isSoftWet) SoftWetPalette.DeepInk else (dynamicPalette?.onAccent ?: activeAccent.value.onAccent)
 private val ExpressiveSecondary get() = AmberLight
 private val ExpressiveTertiary get() = AmberDeep
 
@@ -238,6 +266,17 @@ fun savedAccent(context: Context): OrionAccent = OrionAccent.fromKey(
 fun savedLook(context: Context): OrionLook = OrionLook.fromKey(
     PreferenceManager.getDefaultSharedPreferences(context).getString(ORION_LOOK_PREFERENCE, null),
 )
+
+fun savedSoftWetWallpaper(context: Context): SoftWetWallpaper = SoftWetWallpaper.fromKey(
+    PreferenceManager.getDefaultSharedPreferences(context).getString(SOFT_WET_WALLPAPER_PREFERENCE, null),
+)
+
+fun savedSoftWetBubbles(context: Context): Boolean =
+    PreferenceManager.getDefaultSharedPreferences(context).getBoolean(SOFT_WET_BUBBLES_PREFERENCE, true)
+
+fun savedSoftWetBubbleIntensity(context: Context): Float =
+    runCatching { PreferenceManager.getDefaultSharedPreferences(context).getFloat(SOFT_WET_BUBBLE_INTENSITY_PREFERENCE, BUBBLE_INTENSITY_DEFAULT) }
+        .getOrDefault(BUBBLE_INTENSITY_DEFAULT).let(::clampBubbleIntensity)
 
 fun savedAmoled(context: Context): Boolean =
     PreferenceManager.getDefaultSharedPreferences(context).getBoolean(ORION_AMOLED_PREFERENCE, false)
@@ -276,6 +315,9 @@ fun initializeAccent(context: Context) {
 
 fun initializeLook(context: Context) {
     activeLook.value = savedLook(context)
+    activeWallpaper.value = savedSoftWetWallpaper(context)
+    activeBubbles.value = savedSoftWetBubbles(context)
+    activeBubbleIntensity.value = savedSoftWetBubbleIntensity(context)
     syncCustomControlTheme()
 }
 
@@ -295,6 +337,9 @@ fun initializeAppearance(context: Context) {
 fun reloadAppearance(context: Context) {
     activeAccent.value = savedAccent(context)
     activeLook.value = savedLook(context)
+    activeWallpaper.value = savedSoftWetWallpaper(context)
+    activeBubbles.value = savedSoftWetBubbles(context)
+    activeBubbleIntensity.value = savedSoftWetBubbleIntensity(context)
     activeAmoled.value = savedAmoled(context)
     activeFollowSystem.value = savedFollowSystem(context)
     activeFontScale.value = savedFontScale(context)
@@ -327,6 +372,35 @@ fun chooseLook(context: Context, look: OrionLook) {
         .putString(ORION_LOOK_PREFERENCE, look.key)
         .apply()
 }
+
+fun chooseSoftWetWallpaper(context: Context, wallpaper: SoftWetWallpaper) {
+    activeWallpaper.value = wallpaper
+    PreferenceManager.getDefaultSharedPreferences(context).edit()
+        .putString(SOFT_WET_WALLPAPER_PREFERENCE, wallpaper.key)
+        .apply()
+}
+
+fun chooseSoftWetBubbles(context: Context, enabled: Boolean) {
+    activeBubbles.value = enabled
+    PreferenceManager.getDefaultSharedPreferences(context).edit()
+        .putBoolean(SOFT_WET_BUBBLES_PREFERENCE, enabled)
+        .apply()
+}
+
+/** A live preview while the finger is still on the slider; [keepSoftWetBubbleIntensity] writes the final value. */
+fun previewSoftWetBubbleIntensity(intensity: Float) {
+    activeBubbleIntensity.value = clampBubbleIntensity(intensity)
+}
+
+fun keepSoftWetBubbleIntensity(context: Context, intensity: Float) {
+    val clamped = clampBubbleIntensity(intensity)
+    activeBubbleIntensity.value = clamped
+    PreferenceManager.getDefaultSharedPreferences(context).edit()
+        .putFloat(SOFT_WET_BUBBLE_INTENSITY_PREFERENCE, clamped)
+        .apply()
+}
+
+fun clampBubbleIntensity(intensity: Float): Float = intensity.coerceIn(BUBBLE_INTENSITY_MIN, BUBBLE_INTENSITY_MAX)
 
 fun chooseAmoled(context: Context, on: Boolean) {
     activeAmoled.value = on
@@ -385,18 +459,24 @@ private fun syncCustomControlTheme() {
     )
 }
 
-val Ink: Color get() = if (isM3Expressive) Color(0xFFF1EFF7) else Color(0xFFF5F5F7)
-val InkSoft: Color get() = if (isM3Expressive) Color(0xFFC9C5D0) else Color(0xADEBEBF0)
-val InkFaint: Color get() = if (isM3Expressive) Color(0xFFA5A1AD) else Color(0x75EBEBF0)
+val Ink: Color get() = if (isSoftWet) SoftWetPalette.Ink else if (isM3Expressive) Color(0xFFF1EFF7) else Color(0xFFF5F5F7)
+val InkSoft: Color get() = if (isSoftWet) SoftWetPalette.InkSoft else if (isM3Expressive) Color(0xFFC9C5D0) else Color(0xADEBEBF0)
+val InkFaint: Color get() = if (isSoftWet) SoftWetPalette.InkFaint else if (isM3Expressive) Color(0xFFA5A1AD) else Color(0x75EBEBF0)
 val Danger = Color(0xFFFF7B72)
 
-val AccentBrush get() = if (isM3Expressive) SolidColor(Amber) else Brush.verticalGradient(listOf(AmberLight, AmberDeep))
+val AccentBrush get() = when {
+    isSoftWet -> SoftWetPalette.AccentBrush
+    isM3Expressive -> SolidColor(Amber)
+    else -> Brush.verticalGradient(listOf(AmberLight, AmberDeep))
+}
 /** Solid sheets: dialogs, the add panel, messages. */
-val SheetFill: Color get() = if (isM3Expressive) ExpressiveCanvas else Color(0xFF121214)
+val SheetFill: Color get() = if (isSoftWet) SoftWetPalette.SheetFill else if (isM3Expressive) ExpressiveCanvas else Color(0xFF121214)
 /** The in-game menu's glass: 62 % of its dark backing. */
-private val ThinFill = Color(0x9E101218)
-private val GlassFill = Brush.verticalGradient(listOf(Color(0x1AFFFFFF), Color(0x0CFFFFFF)))
-private val GlassEdge = Brush.verticalGradient(listOf(Color(0x38FFFFFF), Color(0x0DFFFFFF), Color(0x17FFFFFF)))
+private val ThinFill: Color get() = if (isSoftWet) SoftWetPalette.ThinFill else Color(0x9E101218)
+private val GlassFill get() = if (isSoftWet) SoftWetPalette.GlassFill else DefaultGlassFill
+private val GlassEdge get() = if (isSoftWet) SoftWetPalette.Edge else DefaultGlassEdge
+private val DefaultGlassFill = Brush.verticalGradient(listOf(Color(0x1AFFFFFF), Color(0x0CFFFFFF)))
+private val DefaultGlassEdge = Brush.verticalGradient(listOf(Color(0x38FFFFFF), Color(0x0DFFFFFF), Color(0x17FFFFFF)))
 
 /** The Material text styles in Inter, the face of the on-screen controls. */
 @OptIn(ExperimentalTextApi::class)
@@ -489,7 +569,7 @@ fun OrionTheme(content: @Composable () -> Unit) {
 }
 
 /** What a pane is made of: solid enough that no star of the sky shows through behind its words. */
-private val CardBase: Color get() = if (isM3Expressive) ExpressiveSurface else Color(0xF20A0A0C)
+private val CardBase: Color get() = if (isSoftWet) SoftWetPalette.CardBase else if (isM3Expressive) ExpressiveSurface else Color(0xF20A0A0C)
 val ExpressiveLook: Boolean get() = isM3Expressive
 val ExpressiveCardSurface: Color get() = ExpressiveSurface
 
@@ -513,7 +593,12 @@ val LocalBare = compositionLocalOf { false }
 private fun glassShape() = RoundedCornerShape(if (isM3Expressive) 20.dp else 24.dp)
 
 fun Modifier.glass(shape: Shape = glassShape(), base: Color = CardBase): Modifier {
-    val clipped = clip(shape).background(if (isM3Expressive && base.alpha < 0.9f) ExpressiveSurface else base)
+    val surface = when {
+        isM3Expressive && base.alpha < 0.9f -> ExpressiveSurface
+        isSoftWet && base.alpha >= 0.9f -> SoftWetPalette.CardBase
+        else -> base
+    }
+    val clipped = clip(shape).background(surface)
     return if (isM3Expressive) clipped
     else clipped.background(GlassFill).border(1.dp, GlassEdge, shape)
 }
@@ -524,9 +609,10 @@ fun Modifier.glassEdge(shape: Shape): Modifier =
 /** A floating pane that blurs what passes behind it (Android 12 and later; a darker tint before). */
 fun Modifier.frosted(state: HazeState, shape: Shape): Modifier {
     if (isM3Expressive) return clip(shape).background(ExpressiveSurface).border(1.dp, AmberLight.copy(alpha = 0.3f), shape)
+    val tint = if (isSoftWet) Color(0x9E071622) else Color(0x8A121214)
     return shadow(18.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
         .clip(shape)
-        .hazeChild(state, shape, HazeStyle(backgroundColor = Night, tints = listOf(HazeTint(Color(0x8A121214))), blurRadius = 30.dp, noiseFactor = 0.03f))
+        .hazeChild(state, shape, HazeStyle(backgroundColor = Night, tints = listOf(HazeTint(tint)), blurRadius = 30.dp, noiseFactor = 0.03f))
         .background(GlassFill)
         .border(1.dp, GlassEdge, shape)
 }
@@ -896,6 +982,7 @@ fun IconTile(icon: ImageVector, lit: Boolean = false, modifier: Modifier = Modif
         lit && isM3Expressive -> MaterialTheme.colorScheme.primary
         lit -> Amber.copy(alpha = 0.22f)
         isM3Expressive -> MaterialTheme.colorScheme.secondaryContainer
+        isSoftWet -> Color(0x1E9EE6F4)
         else -> Color(0x14FFFFFF)
     }
     val iconTint = when {
@@ -972,29 +1059,46 @@ fun SettingsGroup(title: String?, modifier: Modifier = Modifier, content: @Compo
     val bare = LocalBare.current
     Column(modifier.fillMaxWidth()) {
         if (title != null) {
-            if (isM3Expressive && !bare) {
-                Row(
-                    Modifier.padding(start = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        Modifier.size(10.dp, 18.dp).clip(RoundedCornerShape(topStart = 8.dp, topEnd = 3.dp, bottomEnd = 8.dp, bottomStart = 3.dp))
-                            .background(ExpressiveTertiary),
-                    )
-                    Spacer(Modifier.width(10.dp))
+            when {
+                isM3Expressive && !bare -> {
+                    Row(
+                        Modifier.padding(start = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(10.dp, 18.dp).clip(RoundedCornerShape(topStart = 8.dp, topEnd = 3.dp, bottomEnd = 8.dp, bottomStart = 3.dp))
+                                .background(ExpressiveTertiary),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            com.orion.emu.i18n.Tr.t(title),
+                            color = ExpressiveSecondary,
+                            style = MaterialTheme.typography.titleMedium.copy(shadow = Halo),
+                        )
+                    }
+                }
+                isSoftWet && !bare -> {
+                    Row(
+                        Modifier.padding(start = 12.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SoftWetStarMark(Modifier.size(13.dp))
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            com.orion.emu.i18n.Tr.t(title).uppercase(),
+                            color = InkSoft,
+                            style = MaterialTheme.typography.labelMedium.copy(shadow = Halo),
+                        )
+                    }
+                }
+                else -> {
                     Text(
-                        com.orion.emu.i18n.Tr.t(title),
-                        color = ExpressiveSecondary,
-                        style = MaterialTheme.typography.titleMedium.copy(shadow = Halo),
+                        com.orion.emu.i18n.Tr.t(title).let { if (isM3Expressive) it else it.uppercase() },
+                        Modifier.padding(start = if (bare) 6.dp else 16.dp, bottom = if (bare) 2.dp else 6.dp),
+                        color = if (bare) InkSoft else InkFaint,
+                        style = MaterialTheme.typography.labelMedium.copy(shadow = Halo),
                     )
                 }
-            } else {
-                Text(
-                    com.orion.emu.i18n.Tr.t(title).let { if (isM3Expressive) it else it.uppercase() },
-                    Modifier.padding(start = if (bare) 6.dp else 16.dp, bottom = if (bare) 2.dp else 6.dp),
-                    color = if (bare) InkSoft else InkFaint,
-                    style = MaterialTheme.typography.labelMedium.copy(shadow = Halo),
-                )
             }
         }
         val expressiveShape = RoundedCornerShape(20.dp)

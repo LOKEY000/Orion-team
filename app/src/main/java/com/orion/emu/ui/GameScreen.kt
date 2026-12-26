@@ -220,7 +220,7 @@ private fun TopButtons(model: LibraryViewModel, game: Game, name: () -> Float, o
             game.name, Modifier.weight(1f).padding(horizontal = 12.dp).graphicsLayer { alpha = name() },
             color = Ink, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
-        RoundButton(if (game.info.favourite) Icons.Star else Icons.StarOutline, "Favourite", Modifier.padDown(), tint = if (game.info.favourite) Amber else Ink, onArt = true) { model.favourite(game) }
+        RoundButton(if (game.info.favourite) Icons.Star else Icons.StarOutline, "Favourite", Modifier.padDown(), tint = if (game.info.favourite) (if (SoftWetLook) SoftWetGold else Amber) else Ink, onArt = true) { model.favourite(game) }
         Spacer(Modifier.width(10.dp))
         RoundButton(Icons.More, "More", Modifier.padDown(), onArt = true) { onSheet(Sheet.MENU) }
     }
@@ -297,7 +297,7 @@ private fun Wide(model: LibraryViewModel, host: Host, game: Game, settings: Game
             Spacer(Modifier.width(14.dp))
             Column(Modifier.width(screen.side).fillMaxHeight()) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    RoundButton(if (game.info.favourite) Icons.Star else Icons.StarOutline, "Favourite", Modifier.padDown(), tint = if (game.info.favourite) Amber else Ink, onArt = true) { model.favourite(game) }
+                    RoundButton(if (game.info.favourite) Icons.Star else Icons.StarOutline, "Favourite", Modifier.padDown(), tint = if (game.info.favourite) (if (SoftWetLook) SoftWetGold else Amber) else Ink, onArt = true) { model.favourite(game) }
                     Spacer(Modifier.width(10.dp))
                     RoundButton(Icons.More, "More", Modifier.padDown(), onArt = true) { onSheet(Sheet.MENU) }
                 }
@@ -305,7 +305,11 @@ private fun Wide(model: LibraryViewModel, host: Host, game: Game, settings: Game
                 val side = rememberScrollState()
                 Column(Modifier.weight(1f).fadingEdges(side).verticalScroll(side)) {
                     CompositionLocalProvider(
-                        LocalCard provides if (ExpressiveLook) ExpressiveCardSurface else Color(0xA6070708),
+                        LocalCard provides when {
+                            ExpressiveLook -> ExpressiveCardSurface
+                            SoftWetLook -> SoftWetPalette.CardBase
+                            else -> Color(0xA6070708)
+                        },
                     ) {
                         StoreAbout(model, game)
                         Panel(model, host, game, settings, onSheet)

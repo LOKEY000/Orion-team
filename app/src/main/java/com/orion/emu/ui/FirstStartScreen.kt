@@ -147,11 +147,13 @@ fun FirstStartScreen(model: LibraryViewModel, host: Host, install: Install) {
     val access = model.fileAccess && (Build.VERSION.SDK_INT < 33 || model.notificationsAllowed)
     val size = Formatter.formatShortFileSize(LocalContext.current, install.bytes)
 
+    val softWet = rememberSoftAndWetState()
     BoxWithConstraints(Modifier.fillMaxSize().background(Night).clickable(remember { MutableInteractionSource() }, indication = null) {}) {
+        androidx.compose.runtime.CompositionLocalProvider(LocalSoftAndWet provides softWet) {
         OrionSky(Modifier.fillMaxSize())
         // the words lie on a soft shade, and below them the day comes up as Orion gets ready
         Canvas(Modifier.fillMaxSize()) {
-            drawRect(Color(0x80000000))
+            drawRect(Color(if (SoftWetLook) 0x52040D15 else 0x80000000))
             val rise = 0.14f + 0.08f * dawn
             drawRect(
                 Brush.verticalGradient(
@@ -160,6 +162,7 @@ fun FirstStartScreen(model: LibraryViewModel, host: Host, install: Install) {
                 ),
             )
         }
+        if (SoftWetLook) SoftAndWetForeground(softWet, softWetBubblesEnabled(), softWetBubbleIntensity(), Modifier.fillMaxSize())
         Crossfade(phase, animationSpec = tween(320), label = "step") { now ->
             val landscape = maxWidth > maxHeight
             val heading: @Composable () -> Unit = { Heading(now, install, size, access) }
@@ -191,6 +194,7 @@ fun FirstStartScreen(model: LibraryViewModel, host: Host, install: Install) {
                     Column(Modifier.widthIn(max = 520.dp).fillMaxWidth().padding(top = 8.dp, bottom = 20.dp)) { buttons() }
                 }
             }
+        }
         }
     }
 }

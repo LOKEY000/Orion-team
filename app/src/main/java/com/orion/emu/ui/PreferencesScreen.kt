@@ -102,6 +102,9 @@ fun PreferencesScreen(model: LibraryViewModel, host: Host) {
     var choosingLook by remember { mutableStateOf(false) }
     var accent by remember { mutableStateOf(savedAccent(context)) }
     var look by remember { mutableStateOf(savedLook(context)) }
+    var wallpaper by remember { mutableStateOf(savedSoftWetWallpaper(context)) }
+    var bubbles by remember { mutableStateOf(savedSoftWetBubbles(context)) }
+    var bubbleIntensity by remember { mutableFloatStateOf(savedSoftWetBubbleIntensity(context)) }
     var amoled by remember { mutableStateOf(savedAmoled(context)) }
     var followSystem by remember { mutableStateOf(savedFollowSystem(context)) }
     var fontScale by remember { mutableFloatStateOf(savedFontScale(context)) }
@@ -169,14 +172,81 @@ fun PreferencesScreen(model: LibraryViewModel, host: Host) {
             item {
                 SettingsGroup("Look", wide) {
                     SettingRow("Theme", value = look.title, onClick = { choosingLook = true }, icon = Icons.Palette)
+                    if (look == OrionLook.SOFT_AND_WET) {
+                        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconTile(Icons.Picture)
+                                Spacer(Modifier.width(12.dp))
+                                Text("Stand wallpaper", color = Ink, style = MaterialTheme.typography.bodyLarge)
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Segmented(
+                                SoftWetWallpaper.entries.map { it.title },
+                                SoftWetWallpaper.entries.indexOf(wallpaper).coerceAtLeast(0),
+                                Modifier.fillMaxWidth(),
+                            ) { idx ->
+                                val picked = SoftWetWallpaper.entries[idx]
+                                wallpaper = picked
+                                chooseSoftWetWallpaper(context, picked)
+                            }
+                        }
+                        SettingRow(
+                            "Floating soap bubbles",
+                            detail = "Gentle refractive bubbles drifting across the Stand backdrop; tap empty sky or a bubble to pop",
+                            icon = Icons.Drop,
+                            focusToggleAtTrailing = true,
+                            onClick = {
+                                bubbles = !bubbles
+                                chooseSoftWetBubbles(context, bubbles)
+                            },
+                            trailing = {
+                                Toggle(bubbles) {
+                                    bubbles = it
+                                    chooseSoftWetBubbles(context, it)
+                                }
+                            },
+                        )
+                        Column(Modifier.padding(bottom = 6.dp).graphicsLayer { alpha = if (bubbles) 1f else 0.5f }) {
+                            SettingRow(
+                                "Bubble intensity",
+                                value = "${(bubbleIntensity * 100).roundToInt()} %",
+                                detail = if (bubbles) "Amount, speed, and touch mist of floating soap bubbles" else "Turn on floating soap bubbles above to display them",
+                                icon = Icons.Sliders,
+                                trailing = if (bubbleIntensity != BUBBLE_INTENSITY_DEFAULT) ({
+                                    RoundButton(Icons.Undo, "Reset bubble intensity to 100 %", size = 30.dp) {
+                                        bubbleIntensity = BUBBLE_INTENSITY_DEFAULT
+                                        keepSoftWetBubbleIntensity(context, BUBBLE_INTENSITY_DEFAULT)
+                                    }
+                                }) else null,
+                            )
+                            GlassSlider(
+                                bubbleIntensity,
+                                {
+                                    val snapped = (it * 20f).roundToInt() / 20f
+                                    bubbleIntensity = snapped
+                                    previewSoftWetBubbleIntensity(snapped)
+                                },
+                                Modifier.padding(horizontal = 18.dp),
+                                range = BUBBLE_INTENSITY_MIN..BUBBLE_INTENSITY_MAX,
+                                onDone = { keepSoftWetBubbleIntensity(context, bubbleIntensity) },
+                            )
+                        }
+                    }
                     SettingRow(
-                        "Color", value = if (followSystem) "Wallpaper" else accent.title,
-                        onClick = { choosingAccent = true }, icon = Icons.Drop,
+                        "Color",
+                        value = if (followSystem) "Wallpaper" else accent.title,
+                        detail = if (look == OrionLook.SOFT_AND_WET) "Used by Orion and Minimal looks" else null,
+                        onClick = { choosingAccent = true },
+                        icon = Icons.Drop,
                     )
                     val amoledApplies = look == OrionLook.M3_EXPRESSIVE
                     SettingRow(
                         "AMOLED black", icon = Icons.Monitor,
-                        detail = if (amoledApplies) "True black backgrounds with very dark cards; best on AMOLED screens" else "The Orion look is already black",
+                        detail = when (look) {
+                            OrionLook.M3_EXPRESSIVE -> "True black backgrounds with very dark cards; best on AMOLED screens"
+                            OrionLook.SOFT_AND_WET -> "Soft & Wet uses the Stand wallpaper"
+                            OrionLook.ORION -> "The Orion look is already black"
+                        },
                         onClick = if (amoledApplies) ({ amoled = !amoled; chooseAmoled(context, amoled) }) else null,
                         trailing = {
                             Toggle(
