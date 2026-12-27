@@ -371,7 +371,7 @@ public class InputControlsView extends View {
         return dragging;
     }
 
-    /** An amber ring with a faint wash around the control being set up, clear of any look the control has. */
+    /** An amber (or Soft & Wet glacier aqua) ring with a faint wash around the control being set up, clear of any look the control has. */
     private void drawSelection(Canvas canvas, ControlElement element) {
         float density = getResources().getDisplayMetrics().density;
         RectF around = new RectF(element.getBoundingBox());
@@ -380,12 +380,13 @@ public class InputControlsView extends View {
         boolean round = type == ControlElement.Type.STICK || type == ControlElement.Type.RANGE_BUTTON
                 || (type == ControlElement.Type.BUTTON && element.getShape() != ControlElement.Shape.RECT);
         float corner = round ? Math.min(around.width(), around.height()) / 2 : 14 * density;
+        boolean softWet = GlassPainter.isSoftWetTheme();
         selectionPaint.setStyle(Paint.Style.FILL);
-        selectionPaint.setColor(0x38FFAD66);
+        selectionPaint.setColor(softWet ? 0x369EE6F4 : 0x38FFAD66);
         canvas.drawRoundRect(around, corner, corner, selectionPaint);
         selectionPaint.setStyle(Paint.Style.STROKE);
         selectionPaint.setStrokeWidth(3 * density);
-        selectionPaint.setColor(0xFFFFAD66);
+        selectionPaint.setColor(softWet ? GlassPainter.SOFT_WET_AQUA : 0xFFFFAD66);
         canvas.drawRoundRect(around, corner, corner, selectionPaint);
     }
 
@@ -429,7 +430,7 @@ public class InputControlsView extends View {
         }
         Rect bounds = element.getBoundingBox();
         float radius = Math.min(bounds.width(), bounds.height()) * 0.21f;
-        float alpha = Math.max(getOverlayOpacity(), 0.1f) * 0.65f;
+        float alpha = Math.max(getOverlayOpacity(), 0.1f) * (GlassPainter.isSoftWetTheme() ? 0.90f : 0.65f);
         android.graphics.PointF position = element.getCurrentPosition();
         overlay.setStickThumb(position.x, position.y, radius, alpha, true);
     }
@@ -463,7 +464,7 @@ public class InputControlsView extends View {
         return stickElement;
     }
 
-    /** Faint dots to line controls up by, and dashed amber lines through the middle; the backdrop shows through. */
+    /** Faint dots to line controls up by, and dashed lines through the middle; the backdrop shows through. */
     private void drawGrid(Canvas canvas) {
         float density = getResources().getDisplayMetrics().density;
         int width = getMaxWidth(), height = getMaxHeight(), step = Math.max(1, snappingSize * 2);
@@ -483,12 +484,12 @@ public class InputControlsView extends View {
         canvas.drawPoints(dots, guidePaint);
         float cx = Mathf.roundTo(width * 0.5f, snappingSize), cy = Mathf.roundTo(height * 0.5f, snappingSize);
         guidePaint.setStrokeWidth(density);
-        guidePaint.setColor(0x33FFAD66);
+        guidePaint.setColor(GlassPainter.isSoftWetTheme() ? 0x369EE6F4 : 0x33FFAD66);
         for (int i = 0; i < height; i += snappingSize * 2) canvas.drawLine(cx, i, cx, i + snappingSize, guidePaint);
         for (int i = 0; i < width; i += snappingSize * 2) canvas.drawLine(i, cy, i + snappingSize, cy, guidePaint);
     }
 
-    /** Where the next control will go: a dashed amber ring with a plus in it. */
+    /** Where the next control will go: a dashed ring with a plus in it. */
     private void drawCursor(Canvas canvas) {
         if (selectedElement != null || (cursor.x == 0 && cursor.y == 0)) return;
         float density = getResources().getDisplayMetrics().density;
@@ -496,7 +497,7 @@ public class InputControlsView extends View {
         guidePaint.setStyle(Paint.Style.STROKE);
         guidePaint.setStrokeCap(Paint.Cap.ROUND);
         guidePaint.setStrokeWidth(1.5f * density);
-        guidePaint.setColor(0xB3FFAD66);
+        guidePaint.setColor(GlassPainter.isSoftWetTheme() ? 0xB89EE6F4 : 0xB3FFAD66);
         for (int i = 0; i < 12; i++) canvas.drawArc(cursor.x - radius, cursor.y - radius, cursor.x + radius, cursor.y + radius, i * 30, 18, false, guidePaint);
         canvas.drawLine(cursor.x - arm, cursor.y, cursor.x + arm, cursor.y, guidePaint);
         canvas.drawLine(cursor.x, cursor.y - arm, cursor.x, cursor.y + arm, guidePaint);

@@ -152,16 +152,36 @@ class OverlayShader : public Shader {
             uniform sampler2D texture;
             uniform vec4 stickThumb;
             uniform vec2 tileSize;
+            uniform float stickStyle;
             varying vec2 vUV;
 
             void main() {
                 vec4 color = texture2D(texture, vUV);
                 if (stickThumb.w > 0.0) {
                     vec2 offset = (vUV - stickThumb.xy) * tileSize;
-                    float coverage = 1.0 - smoothstep(stickThumb.z - 0.5, stickThumb.z + 0.5, length(offset));
-                    float alpha = stickThumb.w * coverage;
-                    color.rgb = vec3(alpha) + color.rgb * (1.0 - alpha);
-                    color.a = alpha + color.a * (1.0 - alpha);
+                    float dist = length(offset);
+                    float r = dist / max(stickThumb.z, 1.0);
+                    float coverage = 1.0 - smoothstep(stickThumb.z - 0.5, stickThumb.z + 0.5, dist);
+                    if (stickStyle > 0.5) {
+                        float a = stickThumb.w * coverage;
+                        vec2 n = dist > 0.001 ? offset / max(stickThumb.z, 1.0) : vec2(0.0);
+                        float fresnel = smoothstep(0.55, 0.96, r);
+                        float rim = smoothstep(0.80, 0.92, r) * (1.0 - smoothstep(0.96, 1.04, r));
+                        vec2 dGlint = n - vec2(-0.42, -0.42);
+                        float glint = exp(-dot(dGlint, dGlint) * 18.0);
+                        float core = 1.0 - smoothstep(0.14, 0.34, r);
+                        vec3 bubbleRgb = mix(vec3(0.03, 0.11, 0.16), vec3(0.62, 0.90, 0.96), fresnel * 0.65);
+                        bubbleRgb = mix(bubbleRgb, vec3(0.96, 0.78, 0.89), smoothstep(0.2, 0.9, (n.x + n.y) * 0.5 + 0.5) * fresnel * 0.35);
+                        bubbleRgb += vec3(0.95, 0.80, 0.34) * core * 0.75;
+                        bubbleRgb += vec3(0.96, 0.98, 1.0) * (rim * 0.95 + glint * 0.85);
+                        float outA = clamp(a * (0.48 + 0.52 * max(rim, max(core, glint))), 0.0, 1.0);
+                        color.rgb = bubbleRgb * outA + color.rgb * (1.0 - outA);
+                        color.a = outA + color.a * (1.0 - outA);
+                    } else {
+                        float alpha = stickThumb.w * coverage;
+                        color.rgb = vec3(alpha) + color.rgb * (1.0 - alpha);
+                        color.a = alpha + color.a * (1.0 - alpha);
+                    }
                 }
                 gl_FragColor = color;
             }

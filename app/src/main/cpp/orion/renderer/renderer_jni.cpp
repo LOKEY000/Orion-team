@@ -540,6 +540,11 @@ Java_com_orion_emu_widget_XServerView_nativeSetControlsThumb(JNIEnv *env, jobjec
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_com_orion_emu_widget_XServerView_nativeSetControlsThumbStyle(JNIEnv *env, jobject thiz, jfloat style) {
+    renderer.setControlsThumbStyle(style);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_com_orion_emu_widget_XServerView_nativeShowControls(JNIEnv *env, jobject thiz, jboolean shown) {
     renderer.showControls(shown);
 }

@@ -150,7 +150,7 @@ class EGLRenderer {
         int controlsWidth = 0, controlsHeight = 0;
         std::atomic_bool controlsShown{false};
         std::atomic<int64_t> lastFrameNs{0};            // when the last frame was drawn: a game that is drawing takes the controls along by itself
-        float controlsThumbX = 0, controlsThumbY = 0, controlsThumbRadius = 0, controlsThumbAlpha = 0;
+        float controlsThumbX = 0, controlsThumbY = 0, controlsThumbRadius = 0, controlsThumbAlpha = 0, controlsThumbStyle = 0;
         bool controlsThumbVisible = false;
         OverlayShader *controlsShader = nullptr;
         void renderControls();                           // the plain or colour-graded program for this frame
@@ -255,6 +255,7 @@ class EGLRenderer {
         void setControlsBitmap(JNIEnv *jenv, jobject bitmap);
         void stageControls(JNIEnv *jenv, const int *tiles, int tileCount, int left, int top, int right, int bottom);
         void setControlsThumb(float x, float y, float radius, float alpha, bool visible);
+        void setControlsThumbStyle(float style);
         void showControls(bool shown);
         // recording (any thread but the render thread; both wait for the render thread). start takes over the window (a reference), true when recording
         bool startRecording(ANativeWindow *encoderWindow, int fps);

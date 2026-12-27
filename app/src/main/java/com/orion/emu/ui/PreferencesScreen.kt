@@ -231,6 +231,17 @@ fun PreferencesScreen(model: LibraryViewModel, host: Host) {
                                 onDone = { keepSoftWetBubbleIntensity(context, bubbleIntensity) },
                             )
                         }
+                        val soapControls = softWetControlsEnabled()
+                        SettingRow(
+                            "Soap bubble controls",
+                            icon = Icons.Gamepad,
+                            detail = "Iridescent optical bubble buttons, joysticks, D-pad, and game menu",
+                            onClick = { chooseSoftWetControls(context, !soapControls) },
+                            trailing = {
+                                Toggle(soapControls) { chooseSoftWetControls(context, it) }
+                            },
+                            focusToggleAtTrailing = true,
+                        )
                     }
                     SettingRow(
                         "Color",

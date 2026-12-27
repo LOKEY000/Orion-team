@@ -556,7 +556,7 @@ public class ControlElement {
             if (glassChanged(box.width(), box.height(), 0, 0, (int) alpha, visualSelected, "trackpad"))
                 recycleGlassCache();
             if (glassCache[0] == null)
-                glassCache[0] = keep(makeGlass(box.width(), box.height(), box.height() * 0.18f, 0, false, alpha, null, false, visualSelected));
+                glassCache[0] = keep(makeGlass(box.width(), box.height(), box.height() * 0.18f, 0, false, alpha, null, false, visualSelected, false, true));
             drawGlassBitmap(canvas, glassCache[0], cx, cy);
             return;
         }
@@ -566,22 +566,40 @@ public class ControlElement {
             if (glassChanged(d, -1, 0, 0, (int) alpha, visualSelected, "stick"))
                 recycleGlassCache();
             if (glassCache[0] == null)
-                glassCache[0] = keep(makeGlass(d, d, d * 0.5f, 0, false, alpha, null, false, visualSelected));
+                glassCache[0] = keep(makeGlass(d, d, d * 0.5f, 0, false, alpha, null, false, visualSelected, true, false));
             drawGlassBitmap(canvas, glassCache[0], cx, cy);
             boolean held = drawInputState && currentPointerId != -1;
             if (!held || drawHeldStickThumb) {
-                paint.setStyle(Paint.Style.FILL);
-                paint.setColor(glassWhite(alpha * (held ? 0.65f : 0.38f)));
-                canvas.drawCircle(drawInputState ? getCurrentPosition().x : cx, drawInputState ? getCurrentPosition().y : cy, d * 0.21f, paint);
+                float tx = drawInputState ? getCurrentPosition().x : cx;
+                float ty = drawInputState ? getCurrentPosition().y : cy;
+                float tr = d * 0.21f;
+                if (com.orion.emu.widget.GlassPainter.isSoftWetTheme()) {
+                    drawSoftWetStickThumb(canvas, paint, tx, ty, tr, alpha, held);
+                } else {
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(glassWhite(alpha * (held ? 0.65f : 0.38f)));
+                    canvas.drawCircle(tx, ty, tr, paint);
+                }
             }
             return;
         }
 
         // D-pad: four round buttons with an arrow each (up, right, down, left, as its states).
+        boolean softWet = com.orion.emu.widget.GlassPainter.isSoftWetTheme();
         float r = Math.min(box.width(), box.height()) * 0.19f;
         int d = Math.round(r * 2);
         if (glassChanged(d, -2, 0, 0, (int) alpha, visualSelected, "dpad"))
             recycleGlassCache();
+        if (softWet) {
+            float hubR = r * 0.58f;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1.2f, r * 0.055f));
+            paint.setColor(ColorUtils.setAlphaComponent(com.orion.emu.widget.GlassPainter.SOFT_WET_AQUA, (int) Math.min(255, alpha * 0.28f)));
+            canvas.drawCircle(cx, cy, hubR, paint);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(ColorUtils.setAlphaComponent(com.orion.emu.widget.GlassPainter.SOFT_WET_AQUA_LIGHT, (int) Math.min(255, alpha * 0.32f)));
+            canvas.drawCircle(cx, cy, Math.max(1.5f, r * 0.11f), paint);
+        }
         for (int i = 0; i < 4; i++) {
             float px = i == 1 ? box.right - r : (i == 3 ? box.left + r : cx);
             float py = i == 0 ? box.top + r : (i == 2 ? box.bottom - r : cy);
@@ -590,23 +608,71 @@ public class ControlElement {
             if (glassCache[state] == null)
                 glassCache[state] = keep(makeGlass(d, d, d * 0.5f, 0, down, alpha, null, false, visualSelected));
             drawGlassBitmap(canvas, glassCache[state], px, py);
-            // Madeira's filled triangle (arrowtriangle.*.fill), about 40 % of the button.
+            // Madeira's filled triangle (or faceted Stand chevron arrow for Soft & Wet).
             canvas.save();
             if (down) canvas.scale(0.92f, 0.92f, px, py);
             canvas.rotate(90 * i, px, py);
             float a = r * 0.40f;
             Path arrow = inputControlsView.getPath();
             arrow.reset();
-            arrow.moveTo(px, py - a * 0.62f);
-            arrow.lineTo(px + a * 0.62f, py + a * 0.45f);
-            arrow.lineTo(px - a * 0.62f, py + a * 0.45f);
+            if (softWet) {
+                arrow.moveTo(px, py - a * 0.68f);
+                arrow.lineTo(px + a * 0.68f, py + a * 0.48f);
+                arrow.lineTo(px, py + a * 0.16f);
+                arrow.lineTo(px - a * 0.68f, py + a * 0.48f);
+            } else {
+                arrow.moveTo(px, py - a * 0.62f);
+                arrow.lineTo(px + a * 0.62f, py + a * 0.45f);
+                arrow.lineTo(px - a * 0.62f, py + a * 0.45f);
+            }
             arrow.close();
             paint.setStyle(Paint.Style.FILL);
             paint.setPathEffect(null);
-            paint.setColor(glassWhite(alpha * (down ? 1.0f : 0.92f)));
+            int arrowColor = softWet
+                ? (down ? com.orion.emu.widget.GlassPainter.SOFT_WET_GOLD : com.orion.emu.widget.GlassPainter.SOFT_WET_PORCELAIN)
+                : Color.WHITE;
+            paint.setColor(ColorUtils.setAlphaComponent(arrowColor, (int) Math.min(255, Math.max(0, alpha * (down ? 1.0f : 0.92f)))));
             canvas.drawPath(arrow, paint);
             canvas.restore();
         }
+    }
+
+    /** Renders a convex optical Soft & Wet soap-bubble thumb knob with Fresnel rim and centered Joestar Star. */
+    private static void drawSoftWetStickThumb(Canvas canvas, Paint paint, float cx, float cy, float radius, float alpha, boolean held) {
+        if (radius <= 1f) return;
+        float a = Math.max(0f, Math.min(1f, (alpha / 255f) * (held ? 0.96f : 0.78f)));
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setShader(new android.graphics.RadialGradient(
+            cx - radius * 0.25f, cy - radius * 0.25f, radius,
+            new int[]{
+                ColorUtils.setAlphaComponent(com.orion.emu.widget.GlassPainter.SOFT_WET_PORCELAIN, (int) (255 * a * 0.32f)),
+                ColorUtils.setAlphaComponent(com.orion.emu.widget.GlassPainter.SOFT_WET_AQUA_DEEP, (int) (255 * a * 0.48f)),
+                ColorUtils.setAlphaComponent(com.orion.emu.widget.GlassPainter.SOFT_WET_AQUA, (int) (255 * a * 0.72f)),
+                ColorUtils.setAlphaComponent(com.orion.emu.widget.GlassPainter.SOFT_WET_SOAP_ROSE, (int) (255 * a * 0.65f)),
+            },
+            new float[]{0f, 0.52f, 0.85f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+        p.setStyle(Paint.Style.FILL);
+        canvas.drawCircle(cx, cy, radius, p);
+        p.setShader(null);
+
+        // Crisp porcelain Fresnel rim
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(1.2f, radius * 0.09f));
+        p.setColor(ColorUtils.setAlphaComponent(com.orion.emu.widget.GlassPainter.SOFT_WET_PORCELAIN, (int) (255 * a * (held ? 0.96f : 0.80f))));
+        canvas.drawCircle(cx, cy, radius - p.getStrokeWidth() * 0.5f, p);
+
+        // Upper-left catchlight arc & pinpoint reflection
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeWidth(Math.max(1.0f, radius * 0.09f));
+        p.setColor(ColorUtils.setAlphaComponent(Color.WHITE, (int) (255 * a * 0.88f)));
+        float inset = radius * 0.24f;
+        canvas.drawArc(cx - radius + inset, cy - radius + inset, cx + radius - inset, cy + radius - inset, 206f, 52f, false, p);
+
+        // Delicate Joestar Star core inside thumb knob
+        int starColor = ColorUtils.setAlphaComponent(
+            held ? com.orion.emu.widget.GlassPainter.SOFT_WET_GOLD : com.orion.emu.widget.GlassPainter.SOFT_WET_AQUA_LIGHT,
+            (int) (255 * a * (held ? 0.92f : 0.68f)));
+        com.orion.emu.widget.GlassPainter.drawJoestarStar(canvas, cx, cy, radius * 0.36f, starColor);
     }
 
     /** A row of keys: one round glass button for each key in sight; the one at the end fades as it scrolls away. */
@@ -681,10 +747,14 @@ public class ControlElement {
 
     // One control's glass, w x h with a margin for its shadow; pressed: 92 % of the size, a little brighter.
     private Bitmap makeGlass(int w, int h, float radius, int tint, boolean pressed, float alpha, String text, boolean pill) {
-        return makeGlass(w, h, radius, tint, pressed, alpha, text, pill, selected);
+        return makeGlass(w, h, radius, tint, pressed, alpha, text, pill, selected, false, false);
     }
 
     private Bitmap makeGlass(int w, int h, float radius, int tint, boolean pressed, float alpha, String text, boolean pill, boolean visualSelected) {
+        return makeGlass(w, h, radius, tint, pressed, alpha, text, pill, visualSelected, false, false);
+    }
+
+    private Bitmap makeGlass(int w, int h, float radius, int tint, boolean pressed, float alpha, String text, boolean pill, boolean visualSelected, boolean stickWell, boolean trackpadDetail) {
         int m = glassMargin(w, h);
         Bitmap bitmap = Bitmap.createBitmap(Math.max(1, w + m * 2), Math.max(1, h + m * 2), Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bitmap);
@@ -692,6 +762,42 @@ public class ControlElement {
         if (pressed) c.scale(0.92f, 0.92f, cx, cy);
         RectF rect = new RectF(m, m, m + w, m + h);
         com.orion.emu.widget.GlassPainter.paint(c, rect, radius, tint, alpha, pressed, visualSelected);
+
+        if (com.orion.emu.widget.GlassPainter.isSoftWetTheme()) {
+            float a = Math.max(0f, Math.min(1f, alpha / 255f));
+            if (stickWell) {
+                Paint well = new Paint(Paint.ANTI_ALIAS_FLAG);
+                float baseR = Math.min(w, h) * 0.5f;
+                well.setStyle(Paint.Style.STROKE);
+                well.setStrokeWidth(Math.max(1f, baseR * 0.025f));
+                well.setColor(ColorUtils.setAlphaComponent(com.orion.emu.widget.GlassPainter.SOFT_WET_AQUA, (int) (255 * a * 0.24f)));
+                c.drawCircle(cx, cy, baseR * 0.62f, well);
+                // Cardinal alignment ticks (N/E/S/W) inside joystick well
+                float t0 = baseR * 0.78f, t1 = baseR * 0.90f;
+                well.setStrokeCap(Paint.Cap.ROUND);
+                well.setColor(ColorUtils.setAlphaComponent(com.orion.emu.widget.GlassPainter.SOFT_WET_AQUA_LIGHT, (int) (255 * a * 0.34f)));
+                c.drawLine(cx, cy - t1, cx, cy - t0, well);
+                c.drawLine(cx, cy + t0, cx, cy + t1, well);
+                c.drawLine(cx - t1, cy, cx - t0, cy, well);
+                c.drawLine(cx + t0, cy, cx + t1, cy, well);
+                com.orion.emu.widget.GlassPainter.drawJoestarStar(
+                    c, cx, cy, baseR * 0.22f,
+                    ColorUtils.setAlphaComponent(com.orion.emu.widget.GlassPainter.SOFT_WET_GOLD, (int) (255 * a * 0.30f)));
+            } else if (trackpadDetail) {
+                Paint ret = new Paint(Paint.ANTI_ALIAS_FLAG);
+                ret.setStyle(Paint.Style.STROKE);
+                ret.setStrokeWidth(Math.max(1f, Math.min(w, h) * 0.015f));
+                ret.setColor(ColorUtils.setAlphaComponent(com.orion.emu.widget.GlassPainter.SOFT_WET_AQUA, (int) (255 * a * 0.22f)));
+                float rPad = Math.min(w, h) * 0.16f;
+                c.drawCircle(cx, cy, rPad, ret);
+                ret.setColor(ColorUtils.setAlphaComponent(com.orion.emu.widget.GlassPainter.SOFT_WET_AQUA_LIGHT, (int) (255 * a * 0.32f)));
+                float br = Math.min(w, h) * 0.08f, pad = Math.min(w, h) * 0.14f;
+                c.drawLine(rect.left + pad, rect.top + pad, rect.left + pad + br, rect.top + pad, ret);
+                c.drawLine(rect.left + pad, rect.top + pad, rect.left + pad, rect.top + pad + br, ret);
+                c.drawLine(rect.right - pad - br, rect.bottom - pad, rect.right - pad, rect.bottom - pad, ret);
+                c.drawLine(rect.right - pad, rect.bottom - pad - br, rect.right - pad, rect.bottom - pad, ret);
+            }
+        }
 
         if (text != null && !text.isEmpty())
             drawGlassLabel(c, new Paint(Paint.ANTI_ALIAS_FLAG), text, rect, pressed, alpha, pill);
@@ -702,10 +808,14 @@ public class ControlElement {
         paint.setTypeface(glassTypeface);
         paint.setTextAlign(Paint.Align.CENTER);
         paint.setStyle(Paint.Style.FILL);
-        paint.setColor(glassWhite(alpha));
+        boolean softWet = com.orion.emu.widget.GlassPainter.isSoftWetTheme();
+        int labelRgb = softWet
+            ? (pressed ? com.orion.emu.widget.GlassPainter.SOFT_WET_AQUA_LIGHT : com.orion.emu.widget.GlassPainter.SOFT_WET_PORCELAIN)
+            : Color.WHITE;
+        paint.setColor(ColorUtils.setAlphaComponent(labelRgb, (int) Math.min(255, Math.max(0, alpha))));
         // A faint shadow keeps white labels readable over bright scenes (drawn once, into the cached bitmap).
         if (!com.orion.emu.widget.GlassPainter.isExpressiveTheme())
-            paint.setShadowLayer(Math.max(1f, rect.height() * 0.03f), 0, rect.height() * 0.01f, Color.argb((int) (alpha * 0.45f), 0, 0, 0));
+            paint.setShadowLayer(Math.max(1f, rect.height() * 0.03f), 0, rect.height() * 0.01f, Color.argb((int) (alpha * 0.45f), softWet ? 4 : 0, softWet ? 16 : 0, softWet ? 24 : 0));
         if (pill) paint.setLetterSpacing(0.06f);
         float size = rect.height() * (pill || text.length() <= 2 ? 0.40f : 0.26f);
         paint.setTextSize(size);

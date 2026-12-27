@@ -97,11 +97,22 @@ public class ControlsOverlay {
             if (on) dirtyAll = true;
         }
         game.nativeShowControls(on);
-        if (on) request(null);
+        if (on) {
+            lastAppearance = GlassPainter.appearanceVersion();
+            game.nativeSetControlsThumbStyle(GlassPainter.isSoftWetTheme() ? 1f : 0f);
+            request(null);
+        }
     }
+
+    private int lastAppearance = -1;
 
     /** Positions the moving stick thumb for the renderer, outside the bitmap uploaded for the controls. */
     public void setStickThumb(float x, float y, float radius, float alpha, boolean visible) {
+        int appearance = GlassPainter.appearanceVersion();
+        if (lastAppearance != appearance) {
+            lastAppearance = appearance;
+            game.nativeSetControlsThumbStyle(GlassPainter.isSoftWetTheme() ? 1f : 0f);
+        }
         game.nativeSetControlsThumb(x, y, radius, alpha, visible);
     }
 

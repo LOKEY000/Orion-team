@@ -1782,6 +1782,11 @@ void EGLRenderer::setControlsThumb(float x, float y, float radius, float alpha, 
         requestRenderer(false);
 }
 
+void EGLRenderer::setControlsThumbStyle(float style) {
+    std::lock_guard<std::mutex> lock(controlsLock);
+    controlsThumbStyle = style;
+}
+
 void EGLRenderer::nudgeControls() {
     if (controlsWaiting.load())
         requestRenderer(false);
@@ -1799,7 +1804,7 @@ void EGLRenderer::renderControls() {
     int count = 0;
     int width = 0, height = 0;
     bool thumbVisible = false;
-    float thumbX = 0, thumbY = 0, thumbRadius = 0, thumbAlpha = 0;
+    float thumbX = 0, thumbY = 0, thumbRadius = 0, thumbAlpha = 0, thumbStyle = 0;
     {
         std::lock_guard<std::mutex> lock(controlsLock);
         if (!controlsGarbage.empty()) {
@@ -1815,6 +1820,7 @@ void EGLRenderer::renderControls() {
         thumbY = controlsThumbY;
         thumbRadius = controlsThumbRadius;
         thumbAlpha = controlsThumbAlpha;
+        thumbStyle = controlsThumbStyle;
         for (ControlTile &tile : controlTiles) {
             if (tile.w <= 0 || tile.h <= 0 || count == 64)
                 continue;
@@ -1884,6 +1890,7 @@ void EGLRenderer::renderControls() {
     glEnable(GL_BLEND);
     glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);       // the bitmap's colours are premultiplied
     controlsShader->use();
+    glUniform1f(controlsShader->getUniformLoc("stickStyle"), thumbStyle);
     glActiveTexture(GL_TEXTURE0);
     const double scaleX = (double) surfaceWidth / width, scaleY = (double) surfaceHeight / height;
     bool thumbDrawn = false;

@@ -1,6 +1,8 @@
 package com.orion.emu.ui
 
+import com.orion.emu.widget.GlassPainter
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -90,6 +92,41 @@ class SoftWetThemeTest {
             val lastHi = wav[wav.size - 1].toInt() shl 8
             val lastSample = (lastHi or lastLo).toShort().toInt()
             assertTrue(kotlin.math.abs(lastSample) <= 64)
+        }
+    }
+
+    @Test
+    fun glassPainterSoftWetRespectsToggleAndExpressivePrecedence() {
+        try {
+            GlassPainter.setExpressiveTheme(false, 0xFFE59838.toInt(), 0xFFFFB556.toInt(), 0xFF1A1D24.toInt())
+            GlassPainter.setSoftWetTheme(false)
+            assertFalse(GlassPainter.isSoftWetTheme())
+
+            val before = GlassPainter.appearanceVersion()
+            GlassPainter.setSoftWetTheme(true)
+            assertTrue(GlassPainter.isSoftWetTheme())
+            assertTrue(GlassPainter.appearanceVersion() > before)
+
+            val steadyVersion = GlassPainter.appearanceVersion()
+            GlassPainter.setSoftWetTheme(true)
+            assertEquals(steadyVersion, GlassPainter.appearanceVersion())
+
+            GlassPainter.setExpressiveTheme(true, 0xFFE59838.toInt(), 0xFFFFB556.toInt(), 0xFF1A1D24.toInt())
+            assertFalse(GlassPainter.isSoftWetTheme())
+
+            val aTint = GlassPainter.softWetFaceTint(0xFF5CC24D.toInt())
+            val bTint = GlassPainter.softWetFaceTint(0xFFE0473D.toInt())
+            val xTint = GlassPainter.softWetFaceTint(0xFF3D87EB.toInt())
+            val yTint = GlassPainter.softWetFaceTint(0xFFF5C229.toInt())
+            assertEquals(4, setOf(aTint, bTint, xTint, yTint).size)
+            assertEquals(0xFF57E2AC.toInt(), aTint)
+            assertEquals(0xFFF4879E.toInt(), bTint)
+            assertEquals(0xFF7AD9FF.toInt(), xTint)
+            assertEquals(0, GlassPainter.softWetFaceTint(0))
+            assertEquals(0xFF123456.toInt(), GlassPainter.softWetFaceTint(0xFF123456.toInt()))
+        } finally {
+            GlassPainter.setSoftWetTheme(false)
+            GlassPainter.setExpressiveTheme(false, 0, 0, 0)
         }
     }
 }

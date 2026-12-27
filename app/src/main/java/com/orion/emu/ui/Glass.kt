@@ -151,6 +151,7 @@ const val ORION_UI_SCALE_PREFERENCE = "orion_ui_scale"
 const val SOFT_WET_WALLPAPER_PREFERENCE = "orion_soft_wet_wallpaper"
 const val SOFT_WET_BUBBLES_PREFERENCE = "orion_soft_wet_bubbles"
 const val SOFT_WET_BUBBLE_INTENSITY_PREFERENCE = "orion_soft_wet_bubble_intensity"
+const val SOFT_WET_CONTROLS_PREFERENCE = "orion_soft_wet_controls"
 const val FONT_SCALE_MIN = 0.8f
 const val FONT_SCALE_MAX = 1.4f
 const val UI_SCALE_MIN = 0.8f
@@ -210,6 +211,7 @@ private val activeDynamicPalette = mutableStateOf<DynamicPalette?>(null)
 private val activeWallpaper = mutableStateOf(SoftWetWallpaper.OBSIDIAN)
 private val activeBubbles = mutableStateOf(true)
 private val activeBubbleIntensity = mutableStateOf(BUBBLE_INTENSITY_DEFAULT)
+private val activeSoftWetControls = mutableStateOf(true)
 
 /** The Android 12+ Material You palette, read from the framework's dynamic color resources. */
 private data class DynamicPalette(
@@ -229,6 +231,7 @@ val SoftWetGold: Color get() = SoftWetPalette.Gold
 internal fun activeSoftWetWallpaper(): SoftWetWallpaper = activeWallpaper.value
 internal fun softWetBubblesEnabled(): Boolean = activeBubbles.value
 internal fun softWetBubbleIntensity(): Float = activeBubbleIntensity.value
+internal fun softWetControlsEnabled(): Boolean = activeSoftWetControls.value
 
 private val isAmoled get() = activeAmoled.value
 private val dynamicPalette get() = if (activeFollowSystem.value) activeDynamicPalette.value else null
@@ -274,6 +277,9 @@ fun savedSoftWetWallpaper(context: Context): SoftWetWallpaper = SoftWetWallpaper
 fun savedSoftWetBubbles(context: Context): Boolean =
     PreferenceManager.getDefaultSharedPreferences(context).getBoolean(SOFT_WET_BUBBLES_PREFERENCE, true)
 
+fun savedSoftWetControls(context: Context): Boolean =
+    PreferenceManager.getDefaultSharedPreferences(context).getBoolean(SOFT_WET_CONTROLS_PREFERENCE, true)
+
 fun savedSoftWetBubbleIntensity(context: Context): Float =
     runCatching { PreferenceManager.getDefaultSharedPreferences(context).getFloat(SOFT_WET_BUBBLE_INTENSITY_PREFERENCE, BUBBLE_INTENSITY_DEFAULT) }
         .getOrDefault(BUBBLE_INTENSITY_DEFAULT).let(::clampBubbleIntensity)
@@ -318,6 +324,7 @@ fun initializeLook(context: Context) {
     activeWallpaper.value = savedSoftWetWallpaper(context)
     activeBubbles.value = savedSoftWetBubbles(context)
     activeBubbleIntensity.value = savedSoftWetBubbleIntensity(context)
+    activeSoftWetControls.value = savedSoftWetControls(context)
     syncCustomControlTheme()
 }
 
@@ -340,11 +347,13 @@ fun reloadAppearance(context: Context) {
     activeWallpaper.value = savedSoftWetWallpaper(context)
     activeBubbles.value = savedSoftWetBubbles(context)
     activeBubbleIntensity.value = savedSoftWetBubbleIntensity(context)
+    activeSoftWetControls.value = savedSoftWetControls(context)
     activeAmoled.value = savedAmoled(context)
     activeFollowSystem.value = savedFollowSystem(context)
     activeFontScale.value = savedFontScale(context)
     activeUiScale.value = savedUiScale(context)
     refreshDynamicPalette(context)
+    syncCustomControlTheme()
 }
 
 /**
@@ -385,6 +394,14 @@ fun chooseSoftWetBubbles(context: Context, enabled: Boolean) {
     PreferenceManager.getDefaultSharedPreferences(context).edit()
         .putBoolean(SOFT_WET_BUBBLES_PREFERENCE, enabled)
         .apply()
+}
+
+fun chooseSoftWetControls(context: Context, enabled: Boolean) {
+    activeSoftWetControls.value = enabled
+    PreferenceManager.getDefaultSharedPreferences(context).edit()
+        .putBoolean(SOFT_WET_CONTROLS_PREFERENCE, enabled)
+        .apply()
+    syncCustomControlTheme()
 }
 
 /** A live preview while the finger is still on the slider; [keepSoftWetBubbleIntensity] writes the final value. */
@@ -457,6 +474,7 @@ private fun syncCustomControlTheme() {
         AmberLight.toArgb(),
         ExpressiveSurface.toArgb(),
     )
+    GlassPainter.setSoftWetTheme(isSoftWet && softWetControlsEnabled())
 }
 
 val Ink: Color get() = if (isSoftWet) SoftWetPalette.Ink else if (isM3Expressive) Color(0xFFF1EFF7) else Color(0xFFF5F5F7)
