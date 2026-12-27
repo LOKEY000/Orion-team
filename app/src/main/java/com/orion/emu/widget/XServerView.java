@@ -266,7 +266,6 @@ public class XServerView extends SurfaceView implements SurfaceHolder.Callback, 
     /** The rows [top, bottom) of that bitmap changed. */
     public native void nativeUpdateControls(int[] tiles, int left, int top, int right, int bottom);
     public native void nativeSetControlsThumb(float x, float y, float radius, float alpha, boolean visible);
-    @FastNative
     public native void nativeSetControlsThumbStyle(float style);
     @FastNative
     public native void nativeShowControls(boolean shown);

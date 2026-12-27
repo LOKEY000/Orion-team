@@ -79,6 +79,7 @@ OverlayShader::OverlayShader() : Shader(overlay_vert, overlay_frag) {
     uniformLocations["texture"] = glGetUniformLocation(programId, "texture");
     uniformLocations["stickThumb"] = glGetUniformLocation(programId, "stickThumb");
     uniformLocations["tileSize"] = glGetUniformLocation(programId, "tileSize");
+    uniformLocations["stickStyle"] = glGetUniformLocation(programId, "stickStyle");
 }
 
 GsrShader::GsrShader(bool graded) : Shader(gsr_vert, withGrade(gsr_frag, graded).c_str()) {
