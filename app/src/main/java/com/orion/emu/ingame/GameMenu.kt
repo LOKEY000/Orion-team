@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.SideEffect
 import com.orion.emu.core.LosslessManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.orion.emu.ui.LocalPadScope
 import com.orion.emu.ui.Pad
@@ -129,7 +130,7 @@ import kotlinx.coroutines.delay
 
 /** A page that has a [parent] goes back to it, the others to the main page. */
 enum class Page(val title: String, val parent: Page? = null) {
-    MAIN(""), CONTROLS("Input controls"), HUD("Orion HUD"), SCREEN("Display"), COLOUR("Colour", SCREEN), FRAMES("Frame rate", SCREEN), POWER("Power", SCREEN), FRAMEGEN("Frame Gen", SCREEN), TASKS("Task Manager"), FRIENDS("Friends"), LOGS("Logs")
+    MAIN(""), CONTROLS("Input controls"), HUD("Orion HUD"), MONITOR("Perf monitor"), SCREEN("Display"), COLOUR("Colour", SCREEN), FRAMES("Frame rate", SCREEN), POWER("Power", SCREEN), FRAMEGEN("Frame Gen", SCREEN), TASKS("Task Manager"), FRIENDS("Friends"), LOGS("Logs")
 }
 
 /** What the menu asks of the layer that holds it. */
@@ -199,6 +200,7 @@ fun GameMenu(session: GameSession, page: Page, hud: HudSettings, actions: MenuAc
                     Page.MAIN -> MainPage(session, microphone, actions)
                     Page.CONTROLS -> ControlsPage(session, actions)
                     Page.HUD -> HudPage(hud, actions)
+                    Page.MONITOR -> MonitorPage(session, actions)
                     Page.SCREEN -> ScreenPage(session, actions)
                     Page.COLOUR -> ColourPage(session)
                     Page.FRAMES -> FramesPage(session)
@@ -292,7 +294,7 @@ private fun Modifier.touchButton(tint: Int, expressiveSurface: Int?): Modifier {
 
 /** Four tiles to a row while two rows hold them all, else five: the menu stays low over the game. */
 private fun columns(session: GameSession, microphone: Boolean): Int {
-    val tiles = 9 + listOf(session.friends != null, session.pictureInPictureAvailable, session.logs != null, microphone).count { it }
+    val tiles = 10 + listOf(session.friends != null, session.pictureInPictureAvailable, session.logs != null, microphone).count { it }
     return if (tiles <= 8) 4 else 5
 }
 
@@ -310,6 +312,7 @@ private fun ColumnScope.MainPage(session: GameSession, microphone: Boolean, acti
         add { Tile(Icons.Keyboard, "Keyboard", it.padStart()) { actions.close(); session.showKeyboard() } }
         add { Tile(Icons.Gamepad, "Input controls", it.padReturn(Page.CONTROLS.name)) { open(Page.CONTROLS) } }
         add { Tile(Icons.Speed, "HUD", it.padReturn(Page.HUD.name)) { open(Page.HUD) } }
+        add { Tile(Icons.Levels, "Monitor", it.padReturn(Page.MONITOR.name), on = session.perfMonitorActive) { open(Page.MONITOR) } }
         add { Tile(Icons.Screen, "Display", it.padReturn(Page.SCREEN.name)) { open(Page.SCREEN) } }
         add { Tile(Icons.Tasks, "Task Manager", it.padReturn(Page.TASKS.name)) { open(Page.TASKS) } }
         if (session.friends != null) add { Tile(Icons.People, "Friends", it.padReturn(Page.FRIENDS.name)) { open(Page.FRIENDS) } }
@@ -1074,3 +1077,169 @@ private fun CoreSet(label: String, chosen: Boolean, pick: () -> Unit) {
         color = if (chosen && ExpressiveLook) MaterialTheme.colorScheme.onPrimary else if (chosen) Ink else if (ExpressiveLook) MaterialTheme.colorScheme.onSurfaceVariant else InkSoft, style = MaterialTheme.typography.labelMedium, maxLines = 1,
     )
 }
+
+@Composable
+private fun MonitorPage(session: GameSession, actions: MenuActions) {
+    var active by remember { mutableStateOf(session.perfMonitorActive) }
+    var status by remember { mutableStateOf(session.perfMonitorStatus()) }
+    var savedNote by remember { mutableStateOf<String?>(null) }
+    var capturing by remember { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+
+    LaunchedEffect(active) {
+        while (true) {
+            status = session.perfMonitorStatus()
+            delay(1_000)
+        }
+    }
+
+    SettingsGroup(null) {
+        SwitchRow(
+            "Record perf telemetry",
+            Icons.Levels,
+            active,
+            detail = "Samples FPS, 1% low, frame hitches, CPU/GPU clocks, RAM & thermals at ~1 Hz (<0.5% CPU)",
+        ) { on ->
+            active = on
+            session.setPerfMonitorActive(on)
+            status = session.perfMonitorStatus()
+        }
+    }
+
+    val current = status?.current
+    val summary = status?.summary
+
+    if (summary != null && summary.sampleCount > 0) {
+        val diag = summary.diagnosis
+        val isWarn = diag.primary != com.orion.emu.hud.PerfAnalyzer.BottleneckKind.BALANCED &&
+            diag.primary != com.orion.emu.hud.PerfAnalyzer.BottleneckKind.INSUFFICIENT_DATA
+        SettingsGroup("Live diagnosis (${summary.sampleCount}s)") {
+            SettingRow(
+                diag.primary.label,
+                detail = diag.summary,
+                icon = if (isWarn) Icons.Bolt else Icons.Check,
+                iconLit = isWarn,
+                trailing = {},
+            )
+            val fpsVal = current?.fps?.let { String.format(Locale.US, "%.1f FPS", it) }
+                ?: summary.avgFps?.let { String.format(Locale.US, "%.1f avg", it) } ?: "—"
+            val fpsDetail = buildString {
+                summary.avgFps?.let { append(String.format(Locale.US, "Avg %.1f", it)) }
+                summary.avgLow1Fps?.let { append(String.format(Locale.US, " · 1%% %.1f", it)) }
+                summary.p95Ms?.let { append(String.format(Locale.US, " · P95 %.0fms", it)) }
+                append(" · Hitches ${summary.totalHitches50Ms}")
+            }
+            SettingRow("Frames & pacing", value = fpsVal, detail = fpsDetail, icon = Icons.Speed, trailing = {})
+
+            val gpuText = current?.effectiveGpuLoad()?.let { "$it%" }
+                ?: summary.avgGpuLoad?.let { "~$it%" } ?: "n/a"
+            val cpuText = current?.effectiveCpuLoad()?.let { "$it%" }
+                ?: summary.avgCpuLoad?.let { "~$it%" } ?: "n/a"
+            val clocksDetail = buildString {
+                (current?.gpuMhz ?: summary.avgGpuMhz)?.let { append("GPU ${it} MHz") }
+                val bigMhz = current?.bigMhz ?: summary.avgBigMhz
+                val bigMax = current?.bigMaxMhz ?: summary.bigMaxMhz
+                if (bigMhz != null) {
+                    if (isNotEmpty()) append(" · ")
+                    append("Big $bigMhz")
+                    if (bigMax != null) append("/$bigMax")
+                    append(" MHz")
+                }
+                if (isEmpty()) append("Clocks unavailable")
+            }
+            SettingRow("GPU $gpuText · CPU $cpuText", detail = clocksDetail, icon = Icons.Cpu, trailing = {})
+
+            val ramDetail = buildString {
+                val used = current?.ramUsedMb ?: summary.peakRamUsedMb
+                val total = current?.ramTotalMb ?: summary.ramTotalMb
+                if (total > 0) append("RAM $used/$total MB")
+                val tempC = current?.gpuC ?: current?.cpuC ?: summary.peakGpuC ?: summary.peakCpuC
+                if (tempC != null) {
+                    if (isNotEmpty()) append(" · ")
+                    append("${tempC}°C")
+                }
+                val batC = current?.batteryC ?: summary.peakBatteryC
+                if (batC != null) {
+                    if (isNotEmpty()) append(" · ")
+                    append(String.format(Locale.US, "Bat %.1f°C", batC))
+                }
+            }
+            SettingRow(
+                "Memory & thermals",
+                value = com.orion.emu.hud.PerfAnalyzer.thermalLabel(current?.thermal ?: summary.peakThermal),
+                detail = ramDetail.ifEmpty { "Reading sensors..." },
+                icon = Icons.Memory,
+                trailing = {},
+            )
+
+            val pipeline = listOfNotNull(
+                summary.apiObserved,
+                summary.gameResolution,
+                summary.scalerObserved,
+            ).joinToString(" · ")
+            if (pipeline.isNotEmpty()) {
+                SettingRow("Pipeline", detail = pipeline, icon = Icons.Screen, trailing = {})
+            }
+
+            if (diag.recommendations.isNotEmpty()) {
+                SettingRow(
+                    "Recommended tweaks",
+                    detail = diag.recommendations.take(3).joinToString("\n• ", prefix = "• "),
+                    icon = Icons.Sliders,
+                    trailing = {},
+                )
+            }
+        }
+    } else {
+        Text(
+            if (active) "Collecting frames and hardware readings… play a few seconds to see bottleneck diagnosis."
+            else "Turn on telemetry when you want Orion to track FPS, 1% lows, frame hitches, CPU/GPU clocks, thermals & RAM pressure.",
+            Modifier.padding(horizontal = 6.dp),
+            color = InkSoft,
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        com.orion.emu.ui.AccentButton(
+            if (capturing) "Saving..." else "Capture & copy snapshot",
+            Modifier.fillMaxWidth(),
+            icon = Icons.Copy,
+            enabled = !capturing,
+        ) {
+            if (capturing) return@AccentButton
+            capturing = true
+            scope.launch {
+                val saved = withContext(Dispatchers.IO) { session.capturePerfSnapshot(true) }
+                capturing = false
+                if (saved != null) {
+                    savedNote = "Copied & saved: $saved"
+                    actions.close()
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            GlassButton("Save .md", Modifier.weight(1f), icon = Icons.Save, enabled = !capturing) {
+                if (capturing) return@GlassButton
+                capturing = true
+                scope.launch {
+                    val saved = withContext(Dispatchers.IO) { session.capturePerfSnapshot(false) }
+                    capturing = false
+                    if (saved != null) savedNote = "Saved $saved in Orion/logs"
+                }
+            }
+            GlassButton("HUD", Modifier.weight(1f), icon = Icons.Speed) {
+                actions.open(Page.HUD)
+            }
+        }
+        if (session.logs != null) {
+            GlassButton("Open runtime logs", Modifier.fillMaxWidth(), icon = Icons.Log) {
+                actions.open(Page.LOGS)
+            }
+        }
+        savedNote?.let { msg ->
+            Text(msg, Modifier.padding(horizontal = 6.dp), color = Amber, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+

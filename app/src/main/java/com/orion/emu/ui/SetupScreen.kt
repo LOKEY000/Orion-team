@@ -177,6 +177,7 @@ private object O {
     val drives = Option("drives")
 
     fun log(part: String, fallback: String = "default") = Option("logConfig", part, fallback)
+    val perfMonitor = Option("perfMonitor", fallback = "0")
 
     val arguments = Option("execArgs")
     val tell = Option("tellResolution", fallback = "1")
@@ -307,7 +308,7 @@ private fun Page(model: LibraryViewModel, host: Host, editor: SetupEditor, engin
                             }
                             Section.PROCESSOR -> editor.ProcessorSection()
                             Section.WINE -> editor.WineSection(model, host)
-                            Section.LOGS -> editor.LogSection()
+                            Section.LOGS -> editor.LogSection { model.open(Screen.LogManager) }
                             Section.DRIVES -> editor.DriveSection()
                             Section.VARIABLES -> editor.VariableSection()
                         }
@@ -849,9 +850,27 @@ private val VKD3D_LEVELS = values(
 )
 
 @Composable
-private fun SetupEditor.LogSection() {
+internal fun SetupEditor.LogSection(onOpenLogManager: (() -> Unit)? = null) {
     val off = this[O.log("off", "0")] == "1"
     val wrapper = this[O.wrapper]
+    if (onOpenLogManager != null) {
+        SettingsGroup("Log manager & profiler") {
+            SettingRow(
+                "Open Log Manager",
+                detail = "Inspect FPS bottlenecks, crashed features, toggle next-run capture, or share .zip",
+                icon = Icons.Log,
+                onClick = onOpenLogManager,
+            )
+        }
+    }
+    SettingsGroup("Performance monitor") {
+        Switch(
+            "Monitor performance & bottlenecks",
+            O.perfMonitor,
+            "Samples FPS, 1% lows, hitches, GPU/CPU clocks, RAM & thermals at ~1 Hz (<0.5% CPU); can also be toggled mid-game",
+            icon = Icons.Levels,
+        )
+    }
     SettingsGroup("Logging") {
         Switch(
             "No logging at all", O.log("off", "0"), "Nothing is logged for this one: no log page, no files, nothing kept for a crash report, whatever else is set",

@@ -151,10 +151,27 @@ class PerformanceHud(context: Context) : View(context) {
     private var glass: Bitmap? = null
     private var glassKey = ""
 
+    data class SampleSnapshot(
+        val wallMs: Long,
+        val nanos: Long,
+        val frameReading: FrameStats.Reading?,
+        val device: DeviceReadings.Reading?,
+        val api: GraphicsInUse.Api?,
+        val fg: FloatArray?,
+        val scalingState: Int,
+    )
+
+    @Volatile
+    var sampleObserver: ((SampleSnapshot) -> Unit)? = null
+        set(value) {
+            field = value
+            post { schedule() }
+        }
+
     private val tick = object : Runnable {
         override fun run() {
             refresh()
-            if (style != Style.OFF && isAttachedToWindow) postDelayed(this, INTERVAL)
+            if ((style != Style.OFF || sampleObserver != null) && isAttachedToWindow) postDelayed(this, INTERVAL)
         }
     }
 
@@ -166,9 +183,10 @@ class PerformanceHud(context: Context) : View(context) {
     private fun schedule() {
         removeCallbacks(tick)
         val shown = style != Style.OFF && isAttachedToWindow
-        if (shown) post(tick)
-        // the frame rate alone needs nothing from the phone
-        if (shown && style != Style.FPS) startSampling() else stopSampling()
+        val observing = sampleObserver != null && isAttachedToWindow
+        if (shown || observing) post(tick)
+        // the frame rate alone needs nothing from the phone unless PerfProfiler is observing
+        if ((shown && style != Style.FPS) || observing) startSampling() else stopSampling()
     }
 
     private fun startSampling() {
@@ -187,13 +205,14 @@ class PerformanceHud(context: Context) : View(context) {
                     return
                 }
                 if (slices % SLICES == 0) {
-                    val result = runCatching { device.read(items) }.getOrNull()
+                    val wantedItems = if (sampleObserver != null) items + PROFILER_ITEMS else items
+                    val result = runCatching { device.read(wantedItems) }.getOrNull()
                     post {
                         if (sampler !== handler) return@post
                         if (result != null) phone = result
                         if (!heard) {
                             heard = true
-                            invalidate()
+                            if (style != Style.OFF) invalidate()
                         }
                     }
                     val wanted = layers
@@ -231,9 +250,26 @@ class PerformanceHud(context: Context) : View(context) {
     }
 
     private fun refresh() {
-        reading = frames.read(System.nanoTime())
-        generating = frameGen?.invoke()?.takeIf { it.size >= 5 && it[0].toInt() == 2 }
-        invalidate()
+        val now = System.nanoTime()
+        val r = frames.read(now)
+        val rawFg = frameGen?.invoke()
+        val obs = sampleObserver
+        reading = r
+        generating = rawFg?.takeIf { it.size >= 5 && it[0].toInt() == 2 }
+        if (obs != null) {
+            obs.invoke(
+                SampleSnapshot(
+                    wallMs = System.currentTimeMillis(),
+                    nanos = now,
+                    frameReading = r,
+                    device = phone,
+                    api = api,
+                    fg = rawFg?.copyOf(),
+                    scalingState = scaling?.invoke() ?: 0,
+                ),
+            )
+        }
+        if (style != Style.OFF) invalidate()
     }
 
     /** A part of a reading, and for a moving number the [usual] form of it, whose room it has from the start. */
@@ -643,6 +679,13 @@ class PerformanceHud(context: Context) : View(context) {
                 else -> if (state shr 8 == 0) "–" else "off $times"
             }
         }
+
+        private val PROFILER_ITEMS = setOf(
+            HudItem.CPU, HudItem.CPU_CLOCK, HudItem.GPU, HudItem.GPU_CLOCK,
+            HudItem.RAM, HudItem.TEMP, HudItem.POWER, HudItem.BATTERY, HudItem.HEAT,
+            HudItem.SHIZUKU_CPU, HudItem.SHIZUKU_GPU, HudItem.SHIZUKU_GPU_CLOCK,
+            HudItem.CPU_TEMP, HudItem.GPU_TEMP, HudItem.SOC_TEMP,
+        )
 
         private const val DOT = " · "
         /** How long a moving number keeps room it no longer needs. */

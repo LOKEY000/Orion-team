@@ -57,6 +57,49 @@ class FrameStats(private val capacity: Int = 1200) {
         return Reading(fps, low, times)
     }
 
+    data class WindowStats(
+        val frameCount: Int,
+        val fps: Float,
+        val p50Ms: Float,
+        val p95Ms: Float,
+        val maxMs: Float,
+        val hitches50Ms: Int,
+        val freezes150Ms: Int,
+    )
+
+    @Synchronized
+    fun readWindow(fromNanos: Long, untilNanos: Long): WindowStats? {
+        if (count < 2 || untilNanos <= fromNanos) return null
+        fun stamp(back: Int) = stamps[(next - 1 - back + capacity * 2) % capacity]
+        val durs = ArrayList<Float>()
+        var i = 0
+        while (i < count - 1) {
+            val newer = stamp(i)
+            val older = stamp(i + 1)
+            if (newer <= fromNanos) break
+            if (newer <= untilNanos && older > 0L) {
+                val dtMs = (newer - older) / 1_000_000f
+                if (dtMs > 0f && dtMs < 30_000f) durs.add(dtMs)
+            }
+            i++
+        }
+        if (durs.isEmpty()) return null
+        durs.sort()
+        val elapsedMs = (untilNanos - fromNanos) / 1_000_000f
+        val fps = if (elapsedMs > 0f) durs.size * 1000f / elapsedMs else 0f
+        val p50 = durs[durs.size / 2]
+        val p95Idx = ((durs.size - 1) * 0.95).toInt().coerceIn(0, durs.lastIndex)
+        val p95 = durs[p95Idx]
+        val maxMs = durs.last()
+        var hitches = 0
+        var freezes = 0
+        for (dt in durs) {
+            if (dt >= 50f) hitches++
+            if (dt >= 150f) freezes++
+        }
+        return WindowStats(durs.size, fps, p50, p95, maxMs, hitches, freezes)
+    }
+
     private companion object {
         const val SECOND = 1_000_000_000L
     }

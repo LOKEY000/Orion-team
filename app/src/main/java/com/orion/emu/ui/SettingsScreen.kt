@@ -255,6 +255,12 @@ fun SettingsScreen(model: LibraryViewModel, host: Host, landscape: Boolean, padd
                     },
                 )
                 SettingRow(
+                    "Log manager & perf monitor",
+                    icon = Icons.Log,
+                    detail = "Diagnoses crashes, inspects FPS/GPU/CPU bottlenecks, and exports paste-ready reports or .zip logs",
+                    onClick = { model.open(Screen.LogManager) },
+                )
+                SettingRow(
                     "Logs on this phone", icon = Icons.Trash,
                     detail = if (logs.isEmpty()) "None" else "${counted(logs.size, "file", "files")}, ${StringUtils.formatBytes(logs.sumOf { it.length() })}. They may show file names; look before sharing one.",
                     onClick = if (logs.isEmpty()) null else ({ clearing = true }),

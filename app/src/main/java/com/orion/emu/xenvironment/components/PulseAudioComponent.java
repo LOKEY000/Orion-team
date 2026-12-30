@@ -311,6 +311,8 @@ public class PulseAudioComponent extends EnvironmentComponent implements GameRec
             }
         }
 
+        File logFile = new File(workingDir, "pulse.log");
+        String logLevel = com.orion.emu.library.DiagnosticsStore.INSTANCE.getActiveDebugCapture() ? "info" : "warning";
         String command = workingDir.getAbsolutePath() + "/pulseaudio";
         command += " --system=false";
         command += " --disable-shm=true";
@@ -319,6 +321,8 @@ public class PulseAudioComponent extends EnvironmentComponent implements GameRec
         command += " --daemonize=false";
         command += " --use-pid-file=false";
         command += " --exit-idle-time=-1";
+        command += " --log-level=" + logLevel;
+        command += " --log-target=file:" + logFile.getAbsolutePath();
 
         return ProcessHelper.exec(command, envVars.toStringArray(), workingDir);
     }

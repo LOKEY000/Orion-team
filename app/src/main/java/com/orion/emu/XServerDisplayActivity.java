@@ -208,6 +208,13 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
     private GameLog gameLog;
     private boolean crashReports;
     private boolean noLogging;
+    private boolean debugCapture;
+    private boolean diagFinished;
+    private boolean perfMonitorConfigured;
+    private boolean perfDxmlStats;
+    private boolean activityPaused;
+    private com.orion.emu.hud.PerfProfiler perfProfiler;
+    private final java.util.Map<String, String> diagFeatures = new java.util.LinkedHashMap<>();
     private volatile boolean closing;
     private volatile boolean exiting;
     private volatile boolean storageLost;
@@ -502,6 +509,14 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         ProcessHelper.removeAllDebugCallbacks();
         // the one switch for no logging: no log page, no log file, and nothing kept for a crash report
         noLogging = com.orion.emu.core.LogConfig.of(container, shortcut).off();
+        debugCapture = !noLogging && com.orion.emu.library.DiagnosticsStore.INSTANCE.consumeNextRunDebug(this);
+        boolean perfFromGame = shortcut != null && "1".equals(shortcut.getExtra("perfMonitor", container.getExtra("perfMonitor", "0")));
+        if (!perfFromGame && shortcut == null) perfFromGame = "1".equals(container.getExtra("perfMonitor", "0"));
+        boolean perfAlways = com.orion.emu.library.DiagnosticsStore.INSTANCE.isPerfMonitorAlways(this);
+        boolean perfNext = com.orion.emu.library.DiagnosticsStore.INSTANCE.consumeNextRunPerfMonitor(this);
+        perfMonitorConfigured = perfFromGame || perfAlways || perfNext;
+        perfDxmlStats = !noLogging && perfMonitorConfigured && com.orion.emu.library.DiagnosticsStore.INSTANCE.isPerfDxmlStats(this);
+        if (debugCapture) logsEnabled = true;
         if (noLogging) logsEnabled = false;
         if (logsEnabled) {
             ProcessHelper.addDebugCallback(gameLog = new GameLog(this, getExecutable()));
@@ -511,6 +526,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         com.orion.emu.library.Reports.INSTANCE.getRing().clear();
         com.orion.emu.library.Reports.INSTANCE.setComponentLogs(null);
         if (crashReports) ProcessHelper.addDebugCallback(com.orion.emu.library.Reports.INSTANCE.getRing());
+        if (!noLogging) ProcessHelper.addDebugCallback(com.orion.emu.library.DiagnosticsStore.INSTANCE.getRing());
         
         String displayConfig = container.getEGLConfig();
         String bcnConfig = container.getBCnConfig();
@@ -585,6 +601,80 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
 
         this.graphicsDriverConfig = GraphicsDriverConfig.parseGraphicsDriverConfig(graphicsDriverConfig);
         this.dxwrapperConfig = DXVKConfig.parseConfig(dxwrapperConfig);
+
+        {
+            boolean dxmlRun = com.orion.emu.library.Setup.DXML.equals(dxwrapper);
+            java.util.Map<String, String> driverParts = com.orion.emu.library.Parts.INSTANCE.read("graphicsDriverConfig", graphicsDriverConfig);
+            String vkDriverVer = driverParts.get("version");
+            if (vkDriverVer == null) vkDriverVer = "";
+            KeyValueSet compParts = new KeyValueSet(dxwrapperConfig);
+            com.orion.emu.core.LogConfig logConfig = com.orion.emu.core.LogConfig.of(container, shortcut);
+            String box64ecVer = container.getBox64ECVersion() != null ? container.getBox64ECVersion() : "";
+            if (shortcut != null) box64ecVer = shortcut.getExtra("box64ecVersion", box64ecVer);
+            String fexPresetVal = shortcut != null ? shortcut.getExtra("fexcorePreset", container.getFEXCorePreset()) : container.getFEXCorePreset();
+            String boxPresetVal = shortcut != null ? shortcut.getExtra("box64Preset", container.getBox64Preset()) : container.getBox64Preset();
+            String activePreset = wineInfo.isArm64EC() && box64ecVer.isEmpty() && !"box64".equalsIgnoreCase(emulator)
+                    ? fexPresetVal : boxPresetVal;
+            String forceSsbsVal = container.getExtra("forceSsbs", "1");
+            if (shortcut != null) forceSsbsVal = shortcut.getExtra("forceSsbs", forceSsbsVal);
+            String ramBoostOn = container.getExtra("ramBoosterEnabled", "0");
+            if (shortcut != null) ramBoostOn = shortcut.getExtra("ramBoosterEnabled", ramBoostOn);
+            String ramBoostProfile = container.getExtra("ramBoosterProfile", "smart");
+            if (shortcut != null) ramBoostProfile = shortcut.getExtra("ramBoosterProfile", ramBoostProfile);
+            String fgRaw = shortcut != null ? shortcut.getExtra("orionFg") : null;
+            com.orion.emu.ingame.FrameGenSettings fgParsed = com.orion.emu.ingame.FrameGenSettings.parse(fgRaw);
+            String fgLabel = fgParsed == null || !fgParsed.getEnabled()
+                    ? "Off"
+                    : fgParsed.engineTitle() + " (x" + fgParsed.getMultiplier() + ", mode=" + fgParsed.getMode() + ")";
+            boolean dcOn = shortcut == null || !"0".equals(shortcut.getExtra("directController", "1"));
+            Integer steamApp = SteamPlay.appOf(shortcut);
+            String sessionGame = (shortcut != null && shortcut.name != null && !shortcut.name.isEmpty())
+                    ? shortcut.name : getExecutable();
+            diagFeatures.clear();
+            diagFeatures.put("game", getExecutable());
+            diagFeatures.put("store", steamApp != null ? "steam (" + steamApp + ")" : "other");
+            diagFeatures.put("wine", container.getWineVersion());
+            diagFeatures.put("screen", screenSize);
+            diagFeatures.put("graphics", graphicsDriver + " / "
+                    + com.orion.emu.library.VulkanWrappers.of(driverParts, dxmlRun).getId()
+                    + " (" + vkDriverVer + ")");
+            diagFeatures.put("dxwrapper", dxmlRun
+                    ? (dxwrapper + " (" + compParts.get("dxmlVersion") + ")")
+                    : (dxwrapper + " (dxvk=" + compParts.get("version") + ", vkd3d=" + compParts.get("vkd3dVersion") + ")"));
+            diagFeatures.put("bcn", this.bcnConfig.get("bcnEmulation"));
+            diagFeatures.put("audioDriver", audioDriver);
+            diagFeatures.put("emulator", emulator
+                    + (wineInfo.isArm64EC() && !box64ecVer.isEmpty() ? " (arm64ec:" + box64ecVer + ")" : "")
+                    + " / " + activePreset);
+            diagFeatures.put("forceSsbs", wineInfo.isArm64EC() ? ("1".equals(forceSsbsVal) ? "on" : "off") : "n/a");
+            diagFeatures.put("directController", dcOn ? "on" : "off");
+            diagFeatures.put("ramBooster", "1".equals(ramBoostOn) ? ramBoostProfile : "off");
+            diagFeatures.put("frameGen", fgLabel);
+            String cfgText = logConfig.text().trim();
+            if (cfgText.isEmpty()) cfgText = "default";
+            diagFeatures.put("logConfig", debugCapture ? (cfgText + " + next-run-debug") : cfgText);
+            diagFeatures.put("perfMonitor", perfMonitorConfigured ? "on" : "off");
+            diagFinished = false;
+            com.orion.emu.library.DiagnosticsStore.INSTANCE.startSession(
+                    this,
+                    sessionGame,
+                    container.getName(),
+                    diagFeatures,
+                    (!noLogging && gameLog != null) ? gameLog.getLogFile().getAbsolutePath() : null,
+                    (!noLogging && "pulseaudio".equals(audioDriver)) ? new File(getFilesDir(), "pulseaudio/pulse.log").getAbsolutePath() : null,
+                    (!noLogging && (logConfig.files() || debugCapture || perfDxmlStats)) ? com.orion.emu.ingame.GameLog.folder(this).getAbsolutePath() : null,
+                    debugCapture
+            );
+        }
+
+        perfProfiler = new com.orion.emu.hud.PerfProfiler(this, layer.getHud(), () -> {
+            int[] sz = new int[2];
+            if (xServerView != null) xServerView.nativeGetGameSize(sz);
+            return new kotlin.Pair<>(sz[0], sz[1]);
+        });
+        if (perfMonitorConfigured) {
+            perfProfiler.start();
+        }
 
         if (!wineInfo.isWin64()) {
             onExtractFileListener = (file, size) -> {
@@ -893,9 +983,17 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         if (microphone != null) microphone.setMuted(muted);
     }
 
+    private void syncPerfPause() {
+        if (perfProfiler != null) {
+            perfProfiler.setPaused(menuUp || isPaused || activityPaused);
+        }
+    }
+
     @Override
     public void onResume() {
         super.onResume();
+        activityPaused = false;
+        syncPerfPause();
         ((android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE)).registerDisplayListener(displayListener, handler);
         readRefreshRate();
         checkExternalStorageLost();
@@ -926,6 +1024,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
     @Override
     public void onPause() {
         super.onPause();
+        activityPaused = true;
+        syncPerfPause();
         saveKept.run();
         ((android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE)).unregisterDisplayListener(displayListener);
         menuChord.forget();
@@ -1112,6 +1212,15 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
                     NotificationService.releaseLock();
                     stopService(notificationService);
                 }
+                if (perfProfiler != null) {
+                    perfProfiler.stop();
+                }
+                if (!diagFinished) {
+                    diagFinished = true;
+                    long ranMs = gameStartedAt > 0L ? Math.max(0L, System.currentTimeMillis() - gameStartedAt) : 0L;
+                    com.orion.emu.hud.PerfAnalyzer.PerfSummary sum = perfProfiler != null ? perfProfiler.buildSummary() : null;
+                    com.orion.emu.library.DiagnosticsStore.INSTANCE.finishSession(getApplicationContext(), 0, ranMs, true, sum);
+                }
                 
                 AppUtils.restartApplication(getApplicationContext());
             }
@@ -1122,6 +1231,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
     protected void onDestroy() {
         if (powerGoal != null) powerGoal.stop();
         unregisterStorageWatch();
+        if (perfProfiler != null) perfProfiler.destroy();
         if (performanceBooster != null) performanceBooster.stop();
         if (gameRecorder != null) gameRecorder.stop(null);
         super.onDestroy();
@@ -1651,6 +1761,13 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         frameGen = settings;
         showFrameGen();
         keepLook();
+        String fgLabel = settings == null || !settings.getEnabled()
+                ? "Off"
+                : settings.engineTitle() + " (x" + settings.getMultiplier() + ", mode=" + settings.getMode() + ")";
+        diagFeatures.put("frameGen", fgLabel);
+        com.orion.emu.library.DiagnosticsStore.INSTANCE.updateFeatures(
+                this, java.util.Collections.singletonMap("frameGen", fgLabel)
+        );
     }
 
     @Override
@@ -1673,6 +1790,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
     public void setPaused(boolean paused) {
         if (paused == isPaused) return;
         isPaused = paused;
+        syncPerfPause();
         if (paused) {
             xServerView.onPause();
             ProcessHelper.pauseAllWineProcesses();
@@ -1818,6 +1936,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
     @Override
     public void menuOpened() {
         menuUp = true;
+        syncPerfPause();
         applyFrameGenPause();
         if (inputControlsView != null) inputControlsView.releaseHeld();
         if (touchpadView != null) touchpadView.releaseGestures();
@@ -1828,6 +1947,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
     @Override
     public void menuClosed() {
         menuUp = false;
+        syncPerfPause();
         applyFrameGenPause();
         // the game does not stay frozen behind a menu that is gone
         setPaused(false);
@@ -1841,6 +1961,43 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
     public void leave() {
         layer.closeMenu();
         exit();
+    }
+
+    @Override
+    public boolean getPerfMonitorActive() {
+        return perfProfiler != null && perfProfiler.isActive();
+    }
+
+    @Override
+    public void setPerfMonitorActive(boolean on) {
+        if (perfProfiler != null) {
+            if (on) perfProfiler.start(); else perfProfiler.stop();
+        }
+        keep("perfMonitor", on ? "1" : "0");
+        diagFeatures.put("perfMonitor", on ? "on" : "off");
+        com.orion.emu.library.DiagnosticsStore.INSTANCE.updateFeatures(
+                this, java.util.Collections.singletonMap("perfMonitor", on ? "on" : "off")
+        );
+    }
+
+    @Override
+    public com.orion.emu.hud.PerfAnalyzer.LiveStatus perfMonitorStatus() {
+        return perfProfiler != null ? perfProfiler.liveStatus() : null;
+    }
+
+    @Override
+    public String capturePerfSnapshot(boolean copyToClipboard) {
+        if (perfProfiler == null) return null;
+        java.util.Map<String, String> snapshotFeatures = new java.util.LinkedHashMap<>(diagFeatures);
+        com.orion.emu.hud.PerfProfiler.SnapshotResult res = perfProfiler.captureLiveSnapshot(
+                getSessionTitle(),
+                snapshotFeatures,
+                copyToClipboard
+        );
+        if (layer != null) {
+            layer.notice("Perf Monitor", copyToClipboard ? "Snapshot copied & saved" : "Snapshot saved: " + res.getFile().getName());
+        }
+        return res.getFile().getName();
     }
 
     /** What the performance display says about who draws the game. */
@@ -1968,7 +2125,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         // with the Wine log off, only its errors are kept: they cost nothing and are what a crash report needs
         envVars.put("WINEDEBUG", enableWineDebug && !wineDebugChannels.isEmpty()
                 ? "+" + wineDebugChannels.replace(",", ",+")
-                : (crashReports ? "err+all" : "-all")
+                : ((crashReports || debugCapture) ? "err+all" : "-all")
         );
 
         // Clear any temporary directory
@@ -2012,6 +2169,12 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
                     shortcut != null ? shortcut.getExtra("envVars", "") : ""
             );
             com.orion.emu.core.WineSync.apply(envVars, syncMode);
+            diagFeatures.put("syncMode", syncMode);
+            diagFeatures.put("audioDriver", audioDriver);
+            java.util.Map<String, String> syncUpdate = new java.util.LinkedHashMap<>();
+            syncUpdate.put("syncMode", syncMode);
+            syncUpdate.put("audioDriver", audioDriver);
+            com.orion.emu.library.DiagnosticsStore.INSTANCE.updateFeatures(this, syncUpdate);
 
             ArrayList<String> bindingPaths = new ArrayList<>();
             for (String[] drive : container.drivesIterator()) {
@@ -2068,6 +2231,11 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
                     ? new File(getFilesDir(), "pulseaudio/microphone.pipe") : null;
             // a session that was killed leaves its pipe behind, and PulseAudio cannot make a pipe that exists
             if (micPipe != null) micPipe.delete();
+            File pulseLog = new File(getFilesDir(), "pulseaudio/pulse.log");
+            pulseLog.delete();
+            if (!noLogging) {
+                com.orion.emu.library.DiagnosticsStore.INSTANCE.updatePaths(this, null, pulseLog.getAbsolutePath(), null);
+            }
             PulseAudioComponent pulseAudio = new PulseAudioComponent(
                     UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.PULSE_SERVER_PATH),
                     this,
@@ -2080,6 +2248,8 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         }
 
         // Pass final envVars to the launcher
+        guestProgramLauncherComponent.setDebugCapture(debugCapture);
+        guestProgramLauncherComponent.setPerfDxmlStats(perfDxmlStats);
         guestProgramLauncherComponent.setEnvVars(envVars);
         gameStartedAt = System.currentTimeMillis();
         guestProgramLauncherComponent.setTerminationCallback((status) -> {
@@ -2090,7 +2260,16 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
             }
             if (storageLost) return;
             // a program that ended by itself and not because the player closed the game
-            com.orion.emu.library.Reports.INSTANCE.gameEnded(getApplicationContext(), status, System.currentTimeMillis() - gameStartedAt, closing || noLogging);
+            long ranMs = System.currentTimeMillis() - gameStartedAt;
+            com.orion.emu.library.Reports.INSTANCE.gameEnded(getApplicationContext(), status, ranMs, closing || noLogging);
+            if (perfProfiler != null) {
+                perfProfiler.stop();
+            }
+            if (!diagFinished) {
+                diagFinished = true;
+                com.orion.emu.hud.PerfAnalyzer.PerfSummary sum = perfProfiler != null ? perfProfiler.buildSummary() : null;
+                com.orion.emu.library.DiagnosticsStore.INSTANCE.finishSession(getApplicationContext(), status, ranMs, closing, sum);
+            }
             exit();
         });
 

@@ -215,4 +215,11 @@ interface GameSession {
     /** The Orion FG page is open (true) or not: frame generation is paused behind the menu, except while this page shows its numbers. */
     fun frameGenPageOpen(open: Boolean)
     fun leave()
+
+    /** Live performance & bottleneck monitor (can be toggled anytime during gameplay). */
+    val perfMonitorActive: Boolean
+    fun setPerfMonitorActive(on: Boolean)
+    fun perfMonitorStatus(): com.orion.emu.hud.PerfAnalyzer.LiveStatus?
+    /** Captures a live telemetry + recent log snapshot, saves `.md` to `Orion/logs`, and optionally copies to clipboard. Returns saved filename on success. */
+    fun capturePerfSnapshot(copyToClipboard: Boolean): String?
 }
