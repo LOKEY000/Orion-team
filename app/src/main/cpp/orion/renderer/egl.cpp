@@ -328,10 +328,18 @@ EGLBoolean EGLRenderer::drawFrame() {
 }
 
 void EGLRenderer::applySurfaceViewport() {
-    if (magnifierEnabled && !fullscreen)
+    if (magnifierEnabled && !fullscreen) {
         glViewport(viewTransformation.viewOffsetX, viewTransformation.viewOffsetY, viewTransformation.viewWidth, viewTransformation.viewHeight);
-    else
+    } else {
         glViewport(0, 0, surfaceWidth, surfaceHeight);
+    }
+    if (!fullscreen && viewTransformation.viewWidth > 0 && viewTransformation.viewHeight > 0) {
+        captureWidth.store(viewTransformation.viewWidth, std::memory_order_relaxed);
+        captureHeight.store(viewTransformation.viewHeight, std::memory_order_relaxed);
+    } else if (surfaceWidth > 0 && surfaceHeight > 0) {
+        captureWidth.store(surfaceWidth, std::memory_order_relaxed);
+        captureHeight.store(surfaceHeight, std::memory_order_relaxed);
+    }
 }
 
 // Where the X screen goes on the display: the magnifier, the cursor-follow offset or the fitted view, as tmpXForm2 (and the scissor of a fitted view).
@@ -1934,6 +1942,21 @@ void EGLRenderer::renderControls() {
 // ---------------------------------------------------------------------------------------------------------------------------------
 
 // Render thread. The picture sits where the display shows it: in the fitted view unless the game is shown fullscreen.
+void EGLRenderer::captureSize(int &w, int &h) {
+    int cw = captureWidth.load(std::memory_order_relaxed);
+    int ch = captureHeight.load(std::memory_order_relaxed);
+    if (cw > 0 && ch > 0) {
+        w = cw;
+        h = ch;
+    } else if (!fullscreen && viewTransformation.viewWidth > 0 && viewTransformation.viewHeight > 0) {
+        w = viewTransformation.viewWidth;
+        h = viewTransformation.viewHeight;
+    } else {
+        w = surfaceWidth;
+        h = surfaceHeight;
+    }
+}
+
 void EGLRenderer::captureRecording() {
     const bool shot = shotWanted.load();
     if ((!recorder.active() && !shot) || surface == EGL_NO_SURFACE || surfaceWidth <= 0 || surfaceHeight <= 0)
@@ -1945,6 +1968,8 @@ void EGLRenderer::captureRecording() {
         w = std::min(viewTransformation.viewWidth, surfaceWidth - x);
         h = std::min(viewTransformation.viewHeight, surfaceHeight - y);
     }
+    captureWidth.store(w, std::memory_order_relaxed);
+    captureHeight.store(h, std::memory_order_relaxed);
     if (shot && shotWanted.exchange(false))
         grabScreenshot(x, y, w, h);
     if (recorder.active())

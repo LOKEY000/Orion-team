@@ -643,6 +643,15 @@ Java_com_orion_emu_widget_XServerView_nativeGetGameSize(JNIEnv *env, jobject thi
     env->SetIntArrayRegion(size, 0, 2, dims);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_orion_emu_widget_XServerView_nativeGetCaptureSize(JNIEnv *env, jobject thiz, jintArray size) {
+    (void) thiz;
+    int w = 0, h = 0;
+    renderer.captureSize(w, h);
+    const jint dims[2] = {w, h};
+    env->SetIntArrayRegion(size, 0, 2, dims);
+}
+
 // Frame generation: on or off, how many frames to show per game frame, and which engine. Safe from any thread.
 extern "C" JNIEXPORT void JNICALL
 Java_com_orion_emu_widget_XServerView_nativeSetFrameGenEngine(JNIEnv *env, jobject thiz, jint engine, jfloat flowScale, jboolean wfgFast, jint winfgModel, jint winfgPreset, jstring lsfgCachePath) {

@@ -1248,7 +1248,10 @@ private fun MonitorPage(session: GameSession, actions: MenuActions) {
 @Composable
 private fun CastPage(session: GameSession, actions: MenuActions) {
     var status by remember { mutableStateOf(session.castStatus()) }
+    var transport by remember { mutableStateOf(status?.transportMode ?: com.orion.emu.widget.GameStreamer.TransportMode.WIFI) }
     var preset by remember { mutableStateOf(status?.preset ?: com.orion.emu.widget.GameStreamer.QualityPreset.TABLET_FAST) }
+    var btPreset by remember { mutableStateOf(status?.btPreset ?: com.orion.emu.widget.GameStreamer.BtQualityPreset.BT_CLEAR) }
+    var adaptive by remember { mutableStateOf(status?.adaptiveBitrate ?: true) }
     var audioOn by remember { mutableStateOf(status?.audioOn ?: true) }
     var dimmed by remember { mutableStateOf(status?.dimmed ?: false) }
     var pin by remember { mutableStateOf(status?.pin.orEmpty()) }
@@ -1258,23 +1261,31 @@ private fun CastPage(session: GameSession, actions: MenuActions) {
             val s = session.castStatus()
             status = s
             if (s != null) {
+                transport = s.transportMode
                 preset = s.preset
+                btPreset = s.btPreset
+                adaptive = s.adaptiveBitrate
+                audioOn = s.audioOn
                 dimmed = s.dimmed
                 pin = s.pin
-                if (s.active) audioOn = s.audioOn
             }
             delay(800)
         }
     }
 
     val active = status?.active == true || status?.starting == true
+    val isBt = transport == com.orion.emu.widget.GameStreamer.TransportMode.BLUETOOTH
+
     SettingsGroup(null) {
         SwitchRow(
             "Stream to second screen",
             Icons.Move,
             active,
-            detail = if (active) "Hardware H.264 stream active over Wi-Fi / Hotspot"
-            else "Stream clean gameplay to Orion Display on your tablet",
+            detail = when {
+                active && isBt -> "Hardware H.264 stream active over offline Bluetooth"
+                active -> "Hardware H.264 stream active over Wi-Fi / Hotspot"
+                else -> "Stream gameplay cleanly to Orion Display (0 internet data used)"
+            },
         ) { on ->
             session.setCasting(on)
             status = session.castStatus()
@@ -1283,83 +1294,172 @@ private fun CastPage(session: GameSession, actions: MenuActions) {
             "Dim phone game (Controller Pad)",
             Icons.Screen,
             dimmed,
-            detail = "Blacks out game pixels on phone while keeping touch controls bright and streaming full video to tablet",
+            detail = "OLED black behind touch controls on phone while tablet shows full video",
         ) { on ->
             dimmed = on
             session.setCastDimPhone(on)
             status = session.castStatus()
         }
-    }
-
-    val presets = com.orion.emu.widget.GameStreamer.QualityPreset.values()
-    val presetLabels = listOf("540p60 Fast", "720p60 HD", "540p30 Safe")
-    val presetIdx = presets.indexOf(preset).coerceAtLeast(0)
-    SettingsGroup("Stream profile") {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Segmented(presetLabels, presetIdx, Modifier.fillMaxWidth()) { idx ->
-                val chosen = presets[idx]
-                preset = chosen
-                session.setCastPreset(chosen)
+        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val modes = listOf("Wi-Fi", "Bluetooth")
+            val modeIdx = if (isBt) 1 else 0
+            Segmented(modes, modeIdx, Modifier.fillMaxWidth()) { idx ->
+                val nextMode = if (idx == 1) {
+                    com.orion.emu.widget.GameStreamer.TransportMode.BLUETOOTH
+                } else {
+                    com.orion.emu.widget.GameStreamer.TransportMode.WIFI
+                }
+                transport = nextMode
+                session.setCastTransport(nextMode)
+                status = session.castStatus()
+                audioOn = status?.audioOn ?: (nextMode != com.orion.emu.widget.GameStreamer.TransportMode.BLUETOOTH)
                 if (active) {
                     session.setCasting(false)
                     session.setCasting(true)
                 }
             }
             Text(
-                when (preset) {
-                    com.orion.emu.widget.GameStreamer.QualityPreset.TABLET_FAST -> "Recommended for Snapdragon 4xx / 3 GB RAM tablets (~4.5 Mbps)"
-                    com.orion.emu.widget.GameStreamer.QualityPreset.HD_BALANCED -> "Higher 720p sharpness for 5 GHz Wi-Fi or close phone hotspot (~7 Mbps)"
-                    com.orion.emu.widget.GameStreamer.QualityPreset.WIFI_SAFE -> "Best stability on busy 2.4 GHz Wi-Fi (~3 Mbps, 30 FPS)"
-                },
+                if (isBt) "Offline fallback (~360p–480p). For 60 FPS, turn off mobile data & use Phone Hotspot under Wi-Fi."
+                else "Works on local Wi-Fi or your Phone Hotspot with mobile data OFF (0 internet needed).",
                 color = InkSoft,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        SwitchRow(
-            "Stream game audio",
-            Icons.SoundOn,
-            audioOn,
-            detail = if (audioOn) "Sends 48 kHz AAC game sound to tablet" else "Video only — sound stays on phone",
-        ) { on ->
-            audioOn = on
-            session.setCastAudio(on)
-            if (active) {
-                session.setCasting(false)
-                session.setCasting(true)
+    }
+
+    if (!isBt) {
+        val presets = com.orion.emu.widget.GameStreamer.QualityPreset.values()
+        val presetLabels = presets.map { it.label }
+        val presetIdx = presets.indexOf(preset).coerceAtLeast(0)
+        SettingsGroup("Wi-Fi / Hotspot") {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Segmented(presetLabels, presetIdx, Modifier.fillMaxWidth()) { idx ->
+                    val chosen = presets[idx]
+                    preset = chosen
+                    session.setCastPreset(chosen)
+                    if (active) {
+                        session.setCasting(false)
+                        session.setCasting(true)
+                    }
+                }
+                Text(
+                    when (preset) {
+                        com.orion.emu.widget.GameStreamer.QualityPreset.TABLET_FAST -> "Recommended for Snapdragon 4xx / 3 GB RAM tablets (~4.5 Mbps)"
+                        com.orion.emu.widget.GameStreamer.QualityPreset.HD_BALANCED -> "Crisp 1280x720 for 5 GHz Wi-Fi or Phone Hotspot (~7 Mbps)"
+                        com.orion.emu.widget.GameStreamer.QualityPreset.WIFI_SAFE -> "Smooth on busy 2.4 GHz Wi-Fi (~3 Mbps, 30 FPS)"
+                    },
+                    color = InkSoft,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            SwitchRow(
+                "Adaptive bitrate",
+                Icons.Sliders,
+                adaptive,
+                detail = if (adaptive) "Auto-adjusts quality smoothly if Wi-Fi drops frames"
+                else "Fixed bitrate locked to chosen profile",
+            ) { on ->
+                adaptive = on
+                session.setCastAdaptiveBitrate(on)
+            }
+            SwitchRow(
+                "Stream game audio",
+                Icons.SoundOn,
+                audioOn,
+                detail = if (audioOn) "Sends 48 kHz AAC game sound to tablet" else "Video only — sound stays on phone",
+            ) { on ->
+                audioOn = on
+                session.setCastAudio(on)
+                if (active) {
+                    session.setCasting(false)
+                    session.setCasting(true)
+                }
+            }
+            SwitchRow(
+                "Require connection PIN",
+                Icons.Key,
+                pin.isNotEmpty(),
+                detail = if (pin.isEmpty()) "Off · one-tap connect on your Wi-Fi / Hotspot"
+                else "Active PIN: $pin · enter in Orion Display if asked",
+            ) { on ->
+                val nextPin = if (on) ((1000..9999).random()).toString() else ""
+                pin = nextPin
+                session.setCastPin(nextPin)
             }
         }
-        SwitchRow(
-            "Require connection PIN",
-            Icons.Key,
-            pin.isNotEmpty(),
-            detail = if (pin.isEmpty()) "Off · one-tap connect on your local Wi-Fi"
-            else "Active PIN: $pin · enter in Orion Display if asked",
-        ) { on ->
-            val nextPin = if (on) ((1000..9999).random()).toString() else ""
-            pin = nextPin
-            session.setCastPin(nextPin)
+    } else {
+        val btPresets = com.orion.emu.widget.GameStreamer.BtQualityPreset.values()
+        val btLabels = btPresets.map { it.label }
+        val btIdx = btPresets.indexOf(btPreset).coerceAtLeast(0)
+        SettingsGroup("Bluetooth (Offline)") {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Segmented(btLabels, btIdx, Modifier.fillMaxWidth()) { idx ->
+                    val chosen = btPresets[idx]
+                    btPreset = chosen
+                    session.setCastBtPreset(chosen)
+                    if (active) {
+                        session.setCasting(false)
+                        session.setCasting(true)
+                    }
+                }
+                Text(
+                    when (btPreset) {
+                        com.orion.emu.widget.GameStreamer.BtQualityPreset.BT_SMOOTH -> "Lowest lag over Bluetooth RFCOMM (~680 Kbps, 24 FPS)"
+                        com.orion.emu.widget.GameStreamer.BtQualityPreset.BT_CLEAR -> "Higher detail (~1.1 Mbps, 30 FPS) for nearby devices"
+                    },
+                    color = InkSoft,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            SwitchRow(
+                "Stream game audio",
+                Icons.SoundOn,
+                audioOn,
+                detail = if (audioOn) "64 kbps AAC over Bluetooth (uses extra radio bandwidth)" else "Off recommended to keep Bluetooth video responsive",
+            ) { on ->
+                audioOn = on
+                session.setCastAudio(on)
+                if (active) {
+                    session.setCasting(false)
+                    session.setCasting(true)
+                }
+            }
+            SwitchRow(
+                "Require connection PIN",
+                Icons.Key,
+                pin.isNotEmpty(),
+                detail = if (pin.isEmpty()) "Off · any paired device can connect" else "Active PIN: $pin",
+            ) { on ->
+                val nextPin = if (on) ((1000..9999).random()).toString() else ""
+                pin = nextPin
+                session.setCastPin(nextPin)
+            }
         }
     }
 
     val ips = status?.hostIps?.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "Enable Wi-Fi or Hotspot"
     SettingsGroup("Connection") {
-        SettingRow(
-            "Host address",
-            detail = "Port ${com.orion.displaylink.DisplayLinkProtocol.DEFAULT_STREAM_PORT} · auto-discovers automatically",
-            value = ips,
-            icon = Icons.Cloud,
-            trailing = {},
-        )
+        if (!isBt) {
+            SettingRow(
+                "Host address",
+                detail = "Port ${com.orion.displaylink.DisplayLinkProtocol.DEFAULT_STREAM_PORT} · auto-discovers on Wi-Fi/Hotspot",
+                value = ips,
+                icon = Icons.Cloud,
+                trailing = {},
+            )
+        }
         val clientName = status?.clientName.orEmpty()
         val stateTitle = when {
             status?.starting == true -> "Starting H.264 encoder…"
             active && clientName.isNotEmpty() -> "Connected: $clientName"
+            active && isBt -> "Waiting for Bluetooth pair…"
             active -> "Waiting for Orion Display…"
             else -> "Not streaming"
         }
         val stateDetail = when {
             !status?.error.isNullOrEmpty() -> status!!.error
             active && clientName.isNotEmpty() -> "${status?.clientIp} · ${status?.width}x${status?.height} · ${status?.streamFps ?: 0} FPS · ${String.format(Locale.US, "%.1f", status?.mbps ?: 0f)} Mbps"
+            active && isBt -> "Open Orion Display -> Bluetooth tab on your paired tablet"
             active -> "Open Orion Display on your tablet and tap this phone"
             else -> "Flip the switch above to begin casting"
         }

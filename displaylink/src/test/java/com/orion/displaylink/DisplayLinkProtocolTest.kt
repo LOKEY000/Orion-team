@@ -106,4 +106,68 @@ class DisplayLinkProtocolTest {
         assertTrue(host.pinRequired)
         assertTrue(host.audio)
     }
+
+    @Test
+    fun gamepadPayloadRoundTripsButtonsSticksAndTriggers() {
+        val raw = DisplayLinkProtocol.encodeGamepadPayload(
+            buttons = (1 shl 0 or 1 shl 3 or 1 shl 7).toShort(),
+            dpadMask = (DisplayLinkProtocol.DPAD_UP_BIT or DisplayLinkProtocol.DPAD_RIGHT_BIT).toByte(),
+            lx = -0.85f,
+            ly = 0.50f,
+            rx = 1.25f,
+            ry = -1.4f,
+            lt = 0.65f,
+            rt = 1.0f,
+        )
+        assertEquals(13, raw.size)
+        val pkt = DisplayLinkProtocol.packPacket(DisplayLinkProtocol.TYPE_GAMEPAD, payload = raw)
+        val hdr = DisplayLinkProtocol.parseHeader(pkt)!!
+        val dec = DisplayLinkProtocol.decodeGamepadPayload(pkt, hdr.payloadOffset, hdr.payloadLength)!!
+        assertEquals((1 shl 0 or 1 shl 3 or 1 shl 7).toShort(), dec.buttons)
+        assertEquals((DisplayLinkProtocol.DPAD_UP_BIT or DisplayLinkProtocol.DPAD_RIGHT_BIT).toByte(), dec.dpadMask)
+        assertEquals(-0.85f, dec.lx, 0.01f)
+        assertEquals(0.50f, dec.ly, 0.01f)
+        assertEquals(1.0f, dec.rx, 0.01f)
+        assertEquals(-1.0f, dec.ry, 0.01f)
+        assertEquals(0.65f, dec.lt, 0.02f)
+        assertEquals(1.0f, dec.rt, 0.02f)
+    }
+
+    @Test
+    fun bluetoothStreamFramingAndPingDropsRoundTrip() {
+        val pingBytes = DisplayLinkProtocol.encodePingWithDrops(987654321L, 7)
+        val pingPkt = DisplayLinkProtocol.packPacket(DisplayLinkProtocol.TYPE_PING, payload = pingBytes)
+        val bOut = java.io.ByteArrayOutputStream()
+        DisplayLinkProtocol.writeStreamFrame(bOut, pingPkt)
+
+        val readPkt = DisplayLinkProtocol.readStreamFrame(java.io.ByteArrayInputStream(bOut.toByteArray()))!!
+        val hdr = DisplayLinkProtocol.parseHeader(readPkt)!!
+        assertEquals(DisplayLinkProtocol.TYPE_PING, hdr.type)
+        val metrics = DisplayLinkProtocol.decodePingMetrics(readPkt, hdr.payloadOffset, hdr.payloadLength)!!
+        assertEquals(987654321L, metrics.first)
+        assertEquals(7, metrics.second)
+    }
+
+    @Test
+    fun alignedStreamDimensionsProduce16pxMultiplesWithoutShrinking720p() {
+        val hd = DisplayLinkProtocol.computeAlignedStreamSize(1920, 1080, 720, 1280)
+        assertEquals(1280, hd.first)
+        assertEquals(720, hd.second)
+
+        val fast = DisplayLinkProtocol.computeAlignedStreamSize(1920, 1080, 544, 1280)
+        assertEquals(960, fast.first)
+        assertEquals(544, fast.second)
+        assertEquals(0, fast.first % 16)
+        assertEquals(0, fast.second % 16)
+
+        val ultraWide544 = DisplayLinkProtocol.computeAlignedStreamSize(2400, 1080, 544, 1280)
+        assertEquals(0, ultraWide544.first % 16)
+        assertEquals(0, ultraWide544.second % 16)
+
+        val bt480 = DisplayLinkProtocol.computeAlignedStreamSize(1920, 1080, 480, 864)
+        assertEquals(848, bt480.first)
+        assertEquals(480, bt480.second)
+        assertEquals(0, bt480.first % 16)
+        assertEquals(0, bt480.second % 16)
+    }
 }

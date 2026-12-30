@@ -2,28 +2,41 @@ package com.orion.displaylink
 
 import android.util.Base64
 import org.json.JSONObject
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.UUID
 
 /**
- * Compact zero-bloat UDP binary protocol for Orion Display Link.
+ * Compact zero-bloat binary protocol for Orion Display Link.
  *
- * Designed for low-end receivers (Android 6+, 3 GB RAM, Snapdragon 4xx) over local Wi-Fi or
- * phone hotspot: small MTU-safe datagrams, single-slot video assembly (never queues stale frames),
- * instant IDR recovery on packet loss, and optional normalized touch forwarding back to the host.
+ * Designed for low-end receivers (Android 6+, 3 GB RAM, Snapdragon 4xx) over local Wi-Fi,
+ * phone hotspot, or paired Bluetooth RFCOMM (0 internet data): small MTU-safe datagrams,
+ * single-slot video assembly (never queues stale frames), instant IDR recovery on packet loss,
+ * adaptive Wi-Fi bitrate feedback, and normalized touch + physical controller passthrough.
  */
 object DisplayLinkProtocol {
     const val PROTOCOL_VERSION = 1
     const val DEFAULT_STREAM_PORT = 47984
     const val DISCOVERY_PORT = 47985
+    @JvmField
+    val BT_SERVICE_UUID: UUID = UUID.fromString("7d3f89a0-6e3a-4c8d-b219-4f10e6d2c101")
+    const val BT_SERVICE_NAME = "OrionDisplayLink"
+
+    const val TRANSPORT_WIFI = 0
+    const val TRANSPORT_BLUETOOTH = 1
 
     const val MAGIC_0: Byte = 0x4F // 'O'
     const val MAGIC_1: Byte = 0x44 // 'D'
     const val HEADER_BYTES = 16
     const val MAX_FRAG_PAYLOAD = 1160 // stays cleanly under 1472/1500 MTU across Wi-Fi/hotspot
+    const val MAX_STREAM_FRAME_BYTES = 1_048_576
 
     const val TYPE_HELLO: Byte = 1
     const val TYPE_HELLO_ACK: Byte = 2
@@ -37,6 +50,7 @@ object DisplayLinkProtocol {
     const val TYPE_CONTROL: Byte = 10
     const val TYPE_DISCOVER_BEACON: Byte = 11
     const val TYPE_DISCOVER_PROBE: Byte = 12
+    const val TYPE_GAMEPAD: Byte = 13
 
     const val FLAG_KEY_FRAME = 1 shl 0
     const val FLAG_HAS_CONFIG = 1 shl 1
@@ -45,6 +59,11 @@ object DisplayLinkProtocol {
     const val TOUCH_DOWN: Byte = 0
     const val TOUCH_MOVE: Byte = 1
     const val TOUCH_UP: Byte = 2
+
+    const val DPAD_UP_BIT = 1 shl 0
+    const val DPAD_RIGHT_BIT = 1 shl 1
+    const val DPAD_DOWN_BIT = 1 shl 2
+    const val DPAD_LEFT_BIT = 1 shl 3
 
     data class PacketHeader(
         val type: Byte,
@@ -86,6 +105,17 @@ object DisplayLinkProtocol {
         val action: Byte,
         val xNorm: Float,
         val yNorm: Float,
+    )
+
+    data class GamepadPayload(
+        val buttons: Short,
+        val dpadMask: Byte,
+        val lx: Float,
+        val ly: Float,
+        val rx: Float,
+        val ry: Float,
+        val lt: Float,
+        val rt: Float,
     )
 
     fun packPacket(
@@ -282,9 +312,134 @@ object DisplayLinkProtocol {
     fun encodePingPayload(sentNanoOrMs: Long): ByteArray =
         ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(sentNanoOrMs).array()
 
+    fun encodePingWithDrops(sentNanoOrMs: Long, droppedDelta: Int): ByteArray =
+        ByteBuffer.allocate(12).order(ByteOrder.BIG_ENDIAN)
+            .putLong(sentNanoOrMs)
+            .putInt(droppedDelta.coerceAtLeast(0))
+            .array()
+
     fun decodeLongPayload(data: ByteArray, offset: Int, length: Int): Long? {
         if (length < 8 || offset + 8 > data.size) return null
         return ByteBuffer.wrap(data, offset, 8).order(ByteOrder.BIG_ENDIAN).long
+    }
+
+    fun decodePingMetrics(data: ByteArray, offset: Int, length: Int): Pair<Long, Int>? {
+        if (length < 8 || offset + 8 > data.size) return null
+        val bb = ByteBuffer.wrap(data, offset, length.coerceAtMost(data.size - offset)).order(ByteOrder.BIG_ENDIAN)
+        val sentAt = bb.long
+        val drops = if (length >= 12) bb.int.coerceAtLeast(0) else 0
+        return sentAt to drops
+    }
+
+    fun encodeGamepadPayload(
+        buttons: Short,
+        dpadMask: Byte,
+        lx: Float,
+        ly: Float,
+        rx: Float,
+        ry: Float,
+        lt: Float,
+        rt: Float,
+    ): ByteArray {
+        val bb = ByteBuffer.allocate(13).order(ByteOrder.BIG_ENDIAN)
+        bb.putShort(buttons)
+        bb.put(dpadMask)
+        bb.putShort((lx.coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort())
+        bb.putShort((ly.coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort())
+        bb.putShort((rx.coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort())
+        bb.putShort((ry.coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort())
+        bb.put((lt.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255).toByte())
+        bb.put((rt.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255).toByte())
+        return bb.array()
+    }
+
+    fun decodeGamepadPayload(data: ByteArray, offset: Int, length: Int): GamepadPayload? {
+        if (length < 13 || offset + 13 > data.size) return null
+        val bb = ByteBuffer.wrap(data, offset, 13).order(ByteOrder.BIG_ENDIAN)
+        val buttons = bb.short
+        val dpadMask = bb.get()
+        val lx = (bb.short.toFloat() / Short.MAX_VALUE).coerceIn(-1f, 1f)
+        val ly = (bb.short.toFloat() / Short.MAX_VALUE).coerceIn(-1f, 1f)
+        val rx = (bb.short.toFloat() / Short.MAX_VALUE).coerceIn(-1f, 1f)
+        val ry = (bb.short.toFloat() / Short.MAX_VALUE).coerceIn(-1f, 1f)
+        val lt = ((bb.get().toInt() and 0xFF) / 255f).coerceIn(0f, 1f)
+        val rt = ((bb.get().toInt() and 0xFF) / 255f).coerceIn(0f, 1f)
+        return GamepadPayload(buttons, dpadMask, lx, ly, rx, ry, lt, rt)
+    }
+
+    @Throws(IOException::class)
+    fun writeStreamFrame(out: OutputStream, packet: ByteArray) {
+        val len = packet.size
+        val lenBuf = byteArrayOf(
+            ((len ushr 24) and 0xFF).toByte(),
+            ((len ushr 16) and 0xFF).toByte(),
+            ((len ushr 8) and 0xFF).toByte(),
+            (len and 0xFF).toByte(),
+        )
+        out.write(lenBuf)
+        out.write(packet)
+    }
+
+    @Throws(IOException::class)
+    fun readStreamFrame(input: InputStream): ByteArray? {
+        val hdr = ByteArray(4)
+        var got = 0
+        while (got < 4) {
+            val n = input.read(hdr, got, 4 - got)
+            if (n < 0) return if (got == 0) null else throw EOFException("Truncated frame header")
+            got += n
+        }
+        val len = ((hdr[0].toInt() and 0xFF) shl 24) or
+            ((hdr[1].toInt() and 0xFF) shl 16) or
+            ((hdr[2].toInt() and 0xFF) shl 8) or
+            (hdr[3].toInt() and 0xFF)
+        if (len < HEADER_BYTES || len > MAX_STREAM_FRAME_BYTES) {
+            throw IOException("Invalid stream frame length: $len")
+        }
+        val payload = ByteArray(len)
+        var pos = 0
+        while (pos < len) {
+            val n = input.read(payload, pos, len - pos)
+            if (n < 0) throw EOFException("Truncated stream frame body")
+            pos += n
+        }
+        return payload
+    }
+
+    /**
+     * Computes hardware-encoder-friendly 16-pixel-aligned dimensions preserving the active game's
+     * aspect ratio without shrinking 720p into 576p or emitting non-16-aligned heights like 540.
+     */
+    fun computeAlignedStreamSize(srcW: Int, srcH: Int, targetShort: Int, maxLong: Int): Pair<Int, Int> {
+        val safeW = srcW.coerceAtLeast(16)
+        val safeH = srcH.coerceAtLeast(16)
+        var w: Int
+        var h: Int
+        if (safeW >= safeH) {
+            h = minOf(targetShort, safeH)
+            w = Math.round(safeW * (h.toFloat() / safeH))
+            if (w > maxLong) {
+                val shrink = maxLong.toFloat() / w
+                w = maxLong
+                h = Math.round(h * shrink)
+            }
+        } else {
+            w = minOf(targetShort, safeW)
+            h = Math.round(safeH * (w.toFloat() / safeW))
+            if (h > maxLong) {
+                val shrink = maxLong.toFloat() / h
+                h = maxLong
+                w = Math.round(w * shrink)
+            }
+        }
+        fun align16(v: Int, cap: Int): Int {
+            var a = (((v + 8) / 16) * 16).coerceAtLeast(16)
+            if (cap >= 16 && a > cap) a = ((cap / 16) * 16).coerceAtLeast(16)
+            return a
+        }
+        val outW = align16(w, maxLong)
+        val outH = align16(h, maxLong)
+        return outW to outH
     }
 
     /**

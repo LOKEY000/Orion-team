@@ -74,6 +74,9 @@ public class WinHandler {
     // Multi-controller support
     private static final int MAX_CONTROLLERS = 4;
     private static final int OSC_DEVICE_ID = -1;
+    private static final int REMOTE_DEVICE_ID = -2;
+    private final GamepadState remoteGamepadState = new GamepadState();
+    private volatile boolean remoteGamepadActive = false;
     private FakeInputWriter[] writers = new FakeInputWriter[MAX_CONTROLLERS];
     private final Map<Integer, Integer> deviceToSlot = new java.util.concurrent.ConcurrentHashMap<>();
     private final Set<Integer> usedSlots = java.util.concurrent.ConcurrentHashMap.newKeySet();
@@ -830,6 +833,58 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
         if (slot >= 0 && writers[slot] != null) {
             flushSlotState(slot, gamepadState);
         }
+    }
+
+    public void sendRemoteGamepadState(
+            short buttons, byte dpadMask, float lx, float ly, float rx, float ry, float lt, float rt
+    ) {
+        if (!directControllerEnabled) return;
+        remoteGamepadActive = true;
+        inputHandler.post(() -> {
+            remoteGamepadState.buttons = buttons;
+            remoteGamepadState.dpad[0] = (dpadMask & (1 << 0)) != 0;
+            remoteGamepadState.dpad[1] = (dpadMask & (1 << 1)) != 0;
+            remoteGamepadState.dpad[2] = (dpadMask & (1 << 2)) != 0;
+            remoteGamepadState.dpad[3] = (dpadMask & (1 << 3)) != 0;
+            remoteGamepadState.thumbLX = lx;
+            remoteGamepadState.thumbLY = ly;
+            remoteGamepadState.thumbRX = rx;
+            remoteGamepadState.thumbRY = ry;
+            remoteGamepadState.triggerL = lt;
+            remoteGamepadState.triggerR = rt;
+
+            final InputControlsView view = activity.getInputControlsView();
+            final ControlsProfile profile = view != null ? view.getProfile() : null;
+            boolean onScreenPlays = view != null && oscPlays(view, profile);
+            if (onScreenPlays && view.yieldsToExternalInput()) {
+                boolean activeInput = buttons != 0 || dpadMask != 0 ||
+                        Math.abs(lx) > 0.1f || Math.abs(ly) > 0.1f ||
+                        Math.abs(rx) > 0.1f || Math.abs(ry) > 0.1f ||
+                        lt > 0.1f || rt > 0.1f;
+                if (!activeInput) return;
+                activity.runOnUiThread(() -> {
+                    InputControlsView v = activity.getInputControlsView();
+                    if (v != null) v.onExternalInput();
+                });
+                giveUpSlot(OSC_DEVICE_ID);
+            } else if (!onScreenPlays && !deviceToSlot.containsKey(REMOTE_DEVICE_ID)) {
+                giveUpSlot(OSC_DEVICE_ID);
+            }
+
+            int slot = assignSlot(REMOTE_DEVICE_ID);
+            if (slot >= 0 && writers[slot] != null) {
+                flushSlotState(slot, remoteGamepadState);
+            }
+        });
+    }
+
+    public void releaseRemoteGamepad() {
+        if (!remoteGamepadActive) return;
+        remoteGamepadActive = false;
+        inputHandler.post(() -> {
+            remoteGamepadState.clear();
+            releaseSlot(REMOTE_DEVICE_ID);
+        });
     }
 
     private void cancelDeferredFlush(int slot) {

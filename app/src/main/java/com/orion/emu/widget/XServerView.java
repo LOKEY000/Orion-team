@@ -293,6 +293,8 @@ public class XServerView extends SurfaceView implements SurfaceHolder.Callback, 
     public native byte[] nativeScreenshot(int[] size);
     /** Current game render resolution {width, height}. */
     public native void nativeGetGameSize(int[] size);
+    /** Active captured screen rectangle {width, height} excluding letterbox sidebars. */
+    public native void nativeGetCaptureSize(int[] size);
     public native void nativeSetFrameGenEngine(int engine, float flowScale, boolean wfgFast, int winfgModel, int winfgPreset, String lsfgCachePath);
     public native void nativeSetFrameGen(boolean enabled, int mode, int multiplier, int target, boolean quality, int cost, boolean force);
     /** {state (0 off, 1 on but not generating, 2 generating, 3 not available), frames shown per game frame, the game's frame rate, the frame rate shown, GPU ms per generated frame}. */

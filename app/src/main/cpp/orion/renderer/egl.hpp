@@ -266,7 +266,9 @@ class EGLRenderer {
         void setRecordingOverlay(const uint8_t *pixels, int w, int h, int x, int y) { recorder.setOverlay(pixels, w, h, x, y); }
         /** A still of the game as it is drawn, without the touch controls: RGBA rows from the top. Waits up to two seconds for a frame. */
         bool screenshot(std::vector<uint8_t> &pixels, int &w, int &h);
+        std::atomic<int> captureWidth{0}, captureHeight{0};
         void gameSize(int &w, int &h) { w = shownWidth(); h = shownHeight(); }
+        void captureSize(int &w, int &h);
         void nudgeControls();                           // draws them now if they changed and no frame has come
         std::atomic_bool controlsWaiting{false};        // rows staged that no frame has shown yet
         void requestRenderer(bool sceneChanged = true);     // false for a pointer move: nothing in the picture changed
