@@ -222,4 +222,13 @@ interface GameSession {
     fun perfMonitorStatus(): com.orion.emu.hud.PerfAnalyzer.LiveStatus?
     /** Captures a live telemetry + recent log snapshot, saves `.md` to `Orion/logs`, and optionally copies to clipboard. Returns saved filename on success. */
     fun capturePerfSnapshot(copyToClipboard: Boolean): String?
+
+    /** Display Link wireless second-screen casting controls and live status. */
+    val casting: Boolean
+    fun setCasting(on: Boolean)
+    fun castStatus(): com.orion.emu.widget.GameStreamer.Status?
+    fun setCastPreset(preset: com.orion.emu.widget.GameStreamer.QualityPreset)
+    fun setCastAudio(on: Boolean)
+    fun setCastPin(pin: String)
+    fun setCastDimPhone(dimmed: Boolean)
 }

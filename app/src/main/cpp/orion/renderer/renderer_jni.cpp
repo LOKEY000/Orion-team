@@ -601,6 +601,13 @@ Java_com_orion_emu_widget_XServerView_nativeSetRecordingPaused(JNIEnv *env, jobj
     renderer.setRecordingPaused(paused == JNI_TRUE);
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_orion_emu_widget_XServerView_nativeSetPhoneDim(JNIEnv *env, jobject thiz, jboolean dimmed) {
+    (void) env;
+    (void) thiz;
+    renderer.setPhoneDimGame(dimmed == JNI_TRUE);
+}
+
 // A picture (a direct ByteBuffer of RGBA rows from the top) drawn over the recording; null takes it away.
 extern "C" JNIEXPORT void JNICALL
 Java_com_orion_emu_widget_XServerView_nativeSetRecordingOverlay(JNIEnv *env, jobject thiz, jobject pixels, jint width, jint height, jint x, jint y) {

@@ -23,7 +23,7 @@ keystore.properties
 /.kotlin/
 # packs are hosted in Orion-Packs releases (see tools/manifest)
 /packs/
-/build/
+build/
 .wrangler/
 __pycache__/
 *.pyc

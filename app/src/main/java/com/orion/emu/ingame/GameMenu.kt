@@ -130,7 +130,7 @@ import kotlinx.coroutines.delay
 
 /** A page that has a [parent] goes back to it, the others to the main page. */
 enum class Page(val title: String, val parent: Page? = null) {
-    MAIN(""), CONTROLS("Input controls"), HUD("Orion HUD"), MONITOR("Perf monitor"), SCREEN("Display"), COLOUR("Colour", SCREEN), FRAMES("Frame rate", SCREEN), POWER("Power", SCREEN), FRAMEGEN("Frame Gen", SCREEN), TASKS("Task Manager"), FRIENDS("Friends"), LOGS("Logs")
+    MAIN(""), CONTROLS("Input controls"), HUD("Orion HUD"), MONITOR("Perf monitor"), CAST("Display Link"), SCREEN("Display"), COLOUR("Colour", SCREEN), FRAMES("Frame rate", SCREEN), POWER("Power", SCREEN), FRAMEGEN("Frame Gen", SCREEN), TASKS("Task Manager"), FRIENDS("Friends"), LOGS("Logs")
 }
 
 /** What the menu asks of the layer that holds it. */
@@ -201,6 +201,7 @@ fun GameMenu(session: GameSession, page: Page, hud: HudSettings, actions: MenuAc
                     Page.CONTROLS -> ControlsPage(session, actions)
                     Page.HUD -> HudPage(hud, actions)
                     Page.MONITOR -> MonitorPage(session, actions)
+                    Page.CAST -> CastPage(session, actions)
                     Page.SCREEN -> ScreenPage(session, actions)
                     Page.COLOUR -> ColourPage(session)
                     Page.FRAMES -> FramesPage(session)
@@ -294,7 +295,7 @@ private fun Modifier.touchButton(tint: Int, expressiveSurface: Int?): Modifier {
 
 /** Four tiles to a row while two rows hold them all, else five: the menu stays low over the game. */
 private fun columns(session: GameSession, microphone: Boolean): Int {
-    val tiles = 10 + listOf(session.friends != null, session.pictureInPictureAvailable, session.logs != null, microphone).count { it }
+    val tiles = 11 + listOf(session.friends != null, session.pictureInPictureAvailable, session.logs != null, microphone).count { it }
     return if (tiles <= 8) 4 else 5
 }
 
@@ -313,6 +314,7 @@ private fun ColumnScope.MainPage(session: GameSession, microphone: Boolean, acti
         add { Tile(Icons.Gamepad, "Input controls", it.padReturn(Page.CONTROLS.name)) { open(Page.CONTROLS) } }
         add { Tile(Icons.Speed, "HUD", it.padReturn(Page.HUD.name)) { open(Page.HUD) } }
         add { Tile(Icons.Levels, "Monitor", it.padReturn(Page.MONITOR.name), on = session.perfMonitorActive) { open(Page.MONITOR) } }
+        add { Tile(Icons.Move, if (session.casting) "Casting" else "Cast", it.padReturn(Page.CAST.name), on = session.casting) { open(Page.CAST) } }
         add { Tile(Icons.Screen, "Display", it.padReturn(Page.SCREEN.name)) { open(Page.SCREEN) } }
         add { Tile(Icons.Tasks, "Task Manager", it.padReturn(Page.TASKS.name)) { open(Page.TASKS) } }
         if (session.friends != null) add { Tile(Icons.People, "Friends", it.padReturn(Page.FRIENDS.name)) { open(Page.FRIENDS) } }
@@ -1242,4 +1244,137 @@ private fun MonitorPage(session: GameSession, actions: MenuActions) {
         }
     }
 }
+
+@Composable
+private fun CastPage(session: GameSession, actions: MenuActions) {
+    var status by remember { mutableStateOf(session.castStatus()) }
+    var preset by remember { mutableStateOf(status?.preset ?: com.orion.emu.widget.GameStreamer.QualityPreset.TABLET_FAST) }
+    var audioOn by remember { mutableStateOf(status?.audioOn ?: true) }
+    var dimmed by remember { mutableStateOf(status?.dimmed ?: false) }
+    var pin by remember { mutableStateOf(status?.pin.orEmpty()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val s = session.castStatus()
+            status = s
+            if (s != null) {
+                preset = s.preset
+                dimmed = s.dimmed
+                pin = s.pin
+                if (s.active) audioOn = s.audioOn
+            }
+            delay(800)
+        }
+    }
+
+    val active = status?.active == true || status?.starting == true
+    SettingsGroup(null) {
+        SwitchRow(
+            "Stream to second screen",
+            Icons.Move,
+            active,
+            detail = if (active) "Hardware H.264 stream active over Wi-Fi / Hotspot"
+            else "Stream clean gameplay to Orion Display on your tablet",
+        ) { on ->
+            session.setCasting(on)
+            status = session.castStatus()
+        }
+        SwitchRow(
+            "Dim phone game (Controller Pad)",
+            Icons.Screen,
+            dimmed,
+            detail = "Blacks out game pixels on phone while keeping touch controls bright and streaming full video to tablet",
+        ) { on ->
+            dimmed = on
+            session.setCastDimPhone(on)
+            status = session.castStatus()
+        }
+    }
+
+    val presets = com.orion.emu.widget.GameStreamer.QualityPreset.values()
+    val presetLabels = listOf("540p60 Fast", "720p60 HD", "540p30 Safe")
+    val presetIdx = presets.indexOf(preset).coerceAtLeast(0)
+    SettingsGroup("Stream profile") {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Segmented(presetLabels, presetIdx, Modifier.fillMaxWidth()) { idx ->
+                val chosen = presets[idx]
+                preset = chosen
+                session.setCastPreset(chosen)
+                if (active) {
+                    session.setCasting(false)
+                    session.setCasting(true)
+                }
+            }
+            Text(
+                when (preset) {
+                    com.orion.emu.widget.GameStreamer.QualityPreset.TABLET_FAST -> "Recommended for Snapdragon 4xx / 3 GB RAM tablets (~4.5 Mbps)"
+                    com.orion.emu.widget.GameStreamer.QualityPreset.HD_BALANCED -> "Higher 720p sharpness for 5 GHz Wi-Fi or close phone hotspot (~7 Mbps)"
+                    com.orion.emu.widget.GameStreamer.QualityPreset.WIFI_SAFE -> "Best stability on busy 2.4 GHz Wi-Fi (~3 Mbps, 30 FPS)"
+                },
+                color = InkSoft,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        SwitchRow(
+            "Stream game audio",
+            Icons.SoundOn,
+            audioOn,
+            detail = if (audioOn) "Sends 48 kHz AAC game sound to tablet" else "Video only — sound stays on phone",
+        ) { on ->
+            audioOn = on
+            session.setCastAudio(on)
+            if (active) {
+                session.setCasting(false)
+                session.setCasting(true)
+            }
+        }
+        SwitchRow(
+            "Require connection PIN",
+            Icons.Key,
+            pin.isNotEmpty(),
+            detail = if (pin.isEmpty()) "Off · one-tap connect on your local Wi-Fi"
+            else "Active PIN: $pin · enter in Orion Display if asked",
+        ) { on ->
+            val nextPin = if (on) ((1000..9999).random()).toString() else ""
+            pin = nextPin
+            session.setCastPin(nextPin)
+        }
+    }
+
+    val ips = status?.hostIps?.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "Enable Wi-Fi or Hotspot"
+    SettingsGroup("Connection") {
+        SettingRow(
+            "Host address",
+            detail = "Port ${com.orion.displaylink.DisplayLinkProtocol.DEFAULT_STREAM_PORT} · auto-discovers automatically",
+            value = ips,
+            icon = Icons.Cloud,
+            trailing = {},
+        )
+        val clientName = status?.clientName.orEmpty()
+        val stateTitle = when {
+            status?.starting == true -> "Starting H.264 encoder…"
+            active && clientName.isNotEmpty() -> "Connected: $clientName"
+            active -> "Waiting for Orion Display…"
+            else -> "Not streaming"
+        }
+        val stateDetail = when {
+            !status?.error.isNullOrEmpty() -> status!!.error
+            active && clientName.isNotEmpty() -> "${status?.clientIp} · ${status?.width}x${status?.height} · ${status?.streamFps ?: 0} FPS · ${String.format(Locale.US, "%.1f", status?.mbps ?: 0f)} Mbps"
+            active -> "Open Orion Display on your tablet and tap this phone"
+            else -> "Flip the switch above to begin casting"
+        }
+        SettingRow(
+            stateTitle,
+            detail = stateDetail,
+            icon = if (clientName.isNotEmpty()) Icons.Check else Icons.About,
+            iconLit = clientName.isNotEmpty(),
+            trailing = {},
+        )
+    }
+
+    GlassButton("Close menu & play", Modifier.fillMaxWidth(), icon = Icons.Play) {
+        actions.close()
+    }
+}
+
 

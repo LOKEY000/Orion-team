@@ -285,6 +285,8 @@ public class XServerView extends SurfaceView implements SurfaceHolder.Callback, 
     public native void nativeStopRecording();
     /** Recording: stops taking frames (true) or goes on (false). */
     public native void nativeSetRecordingPaused(boolean paused);
+    /** Cast Controller Pad mode: blanks the phone game view after capture while keeping virtual controls visible. */
+    public native void nativeSetPhoneDim(boolean dimmed);
     /** Recording: a picture drawn over the video (the performance display) at x, y on the screen, RGBA rows from the top; null for none. */
     public native void nativeSetRecordingOverlay(java.nio.ByteBuffer pixels, int width, int height, int x, int y);
     /** A still of the game: RGBA rows from the top, size written to {width, height}; null when it failed. Waits for the render thread. */

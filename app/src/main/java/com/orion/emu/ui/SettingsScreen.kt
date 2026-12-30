@@ -261,6 +261,14 @@ fun SettingsScreen(model: LibraryViewModel, host: Host, landscape: Boolean, padd
                     onClick = { model.open(Screen.LogManager) },
                 )
                 SettingRow(
+                    "Display Link receiver",
+                    icon = Icons.Screen,
+                    detail = "Turn this device into a low-latency wireless second screen for another Orion phone",
+                    onClick = {
+                        context.startActivity(Intent(context, com.orion.displaylink.DisplayLinkReceiverActivity::class.java))
+                    },
+                )
+                SettingRow(
                     "Logs on this phone", icon = Icons.Trash,
                     detail = if (logs.isEmpty()) "None" else "${counted(logs.size, "file", "files")}, ${StringUtils.formatBytes(logs.sumOf { it.length() })}. They may show file names; look before sharing one.",
                     onClick = if (logs.isEmpty()) null else ({ clearing = true }),

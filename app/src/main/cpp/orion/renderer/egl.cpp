@@ -1796,6 +1796,14 @@ void EGLRenderer::nudgeControls() {
 // whatever view the picture has; nothing else of the frame is touched, and with no control shown nothing is drawn at all.
 void EGLRenderer::renderControls() {
     lastFrameNs = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (phoneDimGame.load()) {
+        const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        if (scissor)
+            glEnable(GL_SCISSOR_TEST);
+    }
     if (!controlsShown.load())
         return;
 
@@ -2010,6 +2018,7 @@ bool EGLRenderer::startRecording(ANativeWindow *encoderWindow, int fps) {
 }
 
 void EGLRenderer::stopRecording() {
+    phoneDimGame = false;
     auto result = std::make_shared<std::promise<void>>();
     std::future<void> done = result->get_future();
     queueEvent([this, result]() {

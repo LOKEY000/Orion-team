@@ -103,6 +103,7 @@ import com.orion.emu.widget.ControlsOverlay;
 import com.orion.emu.widget.InputControlsView;
 import com.orion.emu.widget.TouchpadView;
 import com.orion.emu.widget.GameRecorder;
+import com.orion.emu.widget.GameStreamer;
 import com.orion.emu.widget.DirectAudioTap;
 import com.orion.emu.widget.Screenshot;
 import com.orion.emu.widget.RecordingSettings;
@@ -158,6 +159,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
     private XServerView xServerView;
     private RecordingBadge recordingBadge;          // the recording clock over the game
     private GameRecorder gameRecorder;                  // in-game video recording, made when first used
+    private GameStreamer gameStreamer;                  // wireless H.264 Display Link host streamer
     private PulseAudioComponent pulseAudioComponent;    // what the recording takes the game's sound from; null with ALSA/DirectAudio
     private InputControlsView inputControlsView;
     private TouchpadView touchpadView;
@@ -1040,6 +1042,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         if (!isInPictureInPictureMode()) {
             // Only pause environment and xServerView if not in PiP mode; the view first (Pipetto 8ff802e9)
             if (gameRecorder != null) gameRecorder.stop(null);      // the screen is going away: the recording ends here
+            if (gameStreamer != null) gameStreamer.stop();
             if (recordingBadge != null) recordingBadge.refresh();
             xServerView.onPause();
 
@@ -1181,6 +1184,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         closing = true;
         unregisterStorageWatch();
         if (gameRecorder != null) gameRecorder.stop(null);
+        if (gameStreamer != null) gameStreamer.stop();
         if (recordingBadge != null) recordingBadge.refresh();
         if (achievementWatch != null) achievementWatch.stop();
         if (steamWatch != null) {
@@ -1234,6 +1238,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         if (perfProfiler != null) perfProfiler.destroy();
         if (performanceBooster != null) performanceBooster.stop();
         if (gameRecorder != null) gameRecorder.stop(null);
+        if (gameStreamer != null) gameStreamer.stop();
         super.onDestroy();
     }
 
@@ -1791,6 +1796,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         if (paused == isPaused) return;
         isPaused = paused;
         syncPerfPause();
+        if (gameStreamer != null) gameStreamer.setPaused(paused);
         if (paused) {
             xServerView.onPause();
             ProcessHelper.pauseAllWineProcesses();
@@ -1818,6 +1824,10 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
     @Override
     public void toggleRecording() {
         if (xServerView == null) return;
+        if (getCasting()) {
+            if (layer != null) layer.notice("Display Link", "Stop casting before recording");
+            return;
+        }
         if (gameRecorder == null) {
             GameRecorder.AudioTap tap = pulseAudioComponent != null
                     ? pulseAudioComponent
@@ -1998,6 +2008,99 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
             layer.notice("Perf Monitor", copyToClipboard ? "Snapshot copied & saved" : "Snapshot saved: " + res.getFile().getName());
         }
         return res.getFile().getName();
+    }
+
+    private final ExecutorService castExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "DisplayLink-Host");
+        t.setDaemon(true);
+        return t;
+    });
+
+    private synchronized GameStreamer ensureStreamer() {
+        if (gameStreamer == null && xServerView != null) {
+            GameRecorder.AudioTap tap = pulseAudioComponent != null
+                    ? pulseAudioComponent
+                    : new DirectAudioTap(new File(imageFs.getTmpDir(), "orion_audio_tap.sock"));
+            gameStreamer = new GameStreamer(
+                    this,
+                    xServerView,
+                    tap,
+                    getSessionTitle(),
+                    (action, xNorm, yNorm) -> {
+                        if (xServer == null || xServer.screenInfo == null) return;
+                        int px = Math.round(xNorm * xServer.screenInfo.width);
+                        int py = Math.round(yNorm * xServer.screenInfo.height);
+                        if (action == com.orion.displaylink.DisplayLinkProtocol.TOUCH_DOWN) {
+                            xServer.injectPointerWarp(px, py);
+                            xServer.injectPointerButtonPress(com.orion.emu.xserver.Pointer.Button.BUTTON_LEFT);
+                        } else if (action == com.orion.displaylink.DisplayLinkProtocol.TOUCH_MOVE) {
+                            xServer.injectPointerMove(px, py);
+                        } else {
+                            xServer.injectPointerButtonRelease(com.orion.emu.xserver.Pointer.Button.BUTTON_LEFT);
+                        }
+                    }
+            );
+        }
+        return gameStreamer;
+    }
+
+    @Override
+    public boolean getCasting() {
+        return gameStreamer != null && gameStreamer.isStreaming();
+    }
+
+    @Override
+    public void setCasting(boolean on) {
+        if (xServerView == null) return;
+        if (on && getRecording()) {
+            if (layer != null) layer.notice("Display Link", "Stop recording before casting");
+            return;
+        }
+        final GameStreamer streamer = ensureStreamer();
+        if (streamer == null) return;
+        castExecutor.execute(() -> {
+            if (on) {
+                boolean ok = streamer.start();
+                if (!ok && layer != null) {
+                    String err = streamer.status().error;
+                    layer.notice("Display Link", err.isEmpty() ? "Could not start Display Link" : err);
+                } else if (ok && layer != null) {
+                    layer.notice("Display Link", "Ready on port " + com.orion.displaylink.DisplayLinkProtocol.DEFAULT_STREAM_PORT);
+                }
+            } else {
+                streamer.stop();
+            }
+        });
+    }
+
+    @Override
+    public GameStreamer.Status castStatus() {
+        GameStreamer streamer = ensureStreamer();
+        return streamer != null ? streamer.status() : null;
+    }
+
+    @Override
+    public void setCastPreset(GameStreamer.QualityPreset preset) {
+        GameStreamer streamer = ensureStreamer();
+        if (streamer != null) streamer.setPreset(preset);
+    }
+
+    @Override
+    public void setCastAudio(boolean on) {
+        GameStreamer streamer = ensureStreamer();
+        if (streamer != null) streamer.setAudioWanted(on);
+    }
+
+    @Override
+    public void setCastPin(String pin) {
+        GameStreamer streamer = ensureStreamer();
+        if (streamer != null) streamer.setPin(pin);
+    }
+
+    @Override
+    public void setCastDimPhone(boolean dimmed) {
+        GameStreamer streamer = ensureStreamer();
+        if (streamer != null) streamer.setPhoneDimmed(dimmed);
     }
 
     /** What the performance display says about who draws the game. */
