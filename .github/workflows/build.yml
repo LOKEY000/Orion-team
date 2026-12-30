@@ -8,10 +8,10 @@ name: Build
 
 on:
   push:
-    branches: [ "beta-1", "Us5rman" ]
+    branches: [ "beta-1", "Us5rman", "lokeys-larp" ]
     tags: [ "v*" ]
   pull_request:
-    branches: [ "beta-1", "Us5rman" ]
+    branches: [ "beta-1", "Us5rman", "lokeys-larp" ]
   workflow_dispatch:
 
 permissions:

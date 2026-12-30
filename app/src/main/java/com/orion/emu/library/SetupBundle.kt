@@ -1608,6 +1608,7 @@ object SetupBundle {
                             },
                         )
                     }
+                    com.orion.emu.contents.OldPaths.fix(stage)
                     val fullReplace = !hasGranularContents &&
                         ITEM_SYSTEM_WINE_LEGACY in wantedIds &&
                         ITEM_SYSTEM_LAYERS in wantedIds &&
@@ -1652,6 +1653,7 @@ object SetupBundle {
                     val stage = File(app.filesDir, "imagefs-import").apply { SafeFiles.delete(this); mkdirs() }
                     try {
                         unpackDirectoryFromStream(ins, stage, compressedZstd = true, minFileMode = 0x1F9, minDirMode = 0x1F9)
+                        com.orion.emu.contents.OldPaths.fix(stage)
                         val root = imageFs.rootDir
                         val keptHome = File(app.filesDir, "imagefs-home-keep")
                         SafeFiles.delete(keptHome)

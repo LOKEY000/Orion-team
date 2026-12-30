@@ -18,7 +18,8 @@ object OldPaths {
     private const val TAG = "OldPaths"
     private const val OLD_WINLATOR_PKG = "com.winlator.cmod"
     private const val OLD_ORION_PKG = "com.orion.emu"
-    private const val NEW_PKG = "com.orion.mod"
+    private const val OLD_MOD_PKG = "com.orion.mod"
+    private const val NEW_PKG = "com.orion.lrp"
 
     private class Rule(oldText: String, newText: String) {
         val old: ByteArray = oldText.toByteArray(Charsets.US_ASCII)
@@ -29,8 +30,9 @@ object OldPaths {
     }
 
     private val RULES = arrayOf(
-        Rule("com.winlator.cmod/", "com.orion.mod/././"),
+        Rule("com.winlator.cmod/", "$NEW_PKG/././"),
         Rule(OLD_ORION_PKG, NEW_PKG),
+        Rule(OLD_MOD_PKG, NEW_PKG),
     )
     private val MAX_OLD_LEN = RULES.maxOf { it.old.size }
 
@@ -80,6 +82,7 @@ object OldPaths {
                 val updated = target
                     .replace(OLD_WINLATOR_PKG, NEW_PKG)
                     .replace(OLD_ORION_PKG, NEW_PKG)
+                    .replace(OLD_MOD_PKG, NEW_PKG)
                 if (updated != target) {
                     Files.delete(path)
                     Files.createSymbolicLink(path, path.fileSystem.getPath(updated))

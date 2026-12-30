@@ -23,8 +23,8 @@ class OldPathsTest {
 
             val patched = elfLike.readBytes()
             assertEquals(original.size, patched.size)
-            val expected = ("\u0000/data/data/com.orion.mod/././files/usr/lib\u0000" +
-                "/data/data/com.orion.mod/cache\u0000com.orion.mod").toByteArray(Charsets.US_ASCII)
+            val expected = ("\u0000/data/data/com.orion.lrp/././files/usr/lib\u0000" +
+                "/data/data/com.orion.lrp/cache\u0000com.orion.lrp").toByteArray(Charsets.US_ASCII)
             assertArrayEquals(expected, patched)
 
             // Idempotent when already repathed
@@ -51,8 +51,8 @@ class OldPathsTest {
 
             val patched = file.readBytes()
             assertEquals(data.size, patched.size)
-            val winlatorReplacement = "com.orion.mod/././".toByteArray(Charsets.US_ASCII)
-            val orionReplacement = "com.orion.mod".toByteArray(Charsets.US_ASCII)
+            val winlatorReplacement = "com.orion.lrp/././".toByteArray(Charsets.US_ASCII)
+            val orionReplacement = "com.orion.lrp".toByteArray(Charsets.US_ASCII)
             assertArrayEquals(winlatorReplacement, patched.copyOfRange(chunkSize - 5, chunkSize - 5 + winlatorReplacement.size))
             assertArrayEquals(orionReplacement, patched.copyOfRange(patched.size - orionReplacement.size, patched.size))
         } finally {
@@ -69,7 +69,7 @@ class OldPathsTest {
 
             val changed = OldPaths.fix(listOf(included, File(root, "missing")))
             assertEquals(1, changed)
-            assertEquals("/data/data/com.orion.mod/bin", included.readText())
+            assertEquals("/data/data/com.orion.lrp/bin", included.readText())
             assertEquals("/data/data/com.orion.emu/bin", untouched.readText())
         } finally {
             root.deleteRecursively()
@@ -77,22 +77,25 @@ class OldPathsTest {
     }
 
     @Test
-    fun `rewrites symlinks for both legacy packages`() {
+    fun `rewrites symlinks for all legacy packages`() {
         val root = Files.createTempDirectory("oldpaths-links").toFile()
         try {
             val linkWin = root.toPath().resolve("link_winlator")
             val linkOrion = root.toPath().resolve("link_orion")
+            val linkMod = root.toPath().resolve("link_mod")
             try {
                 Files.createSymbolicLink(linkWin, root.toPath().fileSystem.getPath("/data/data/com.winlator.cmod/files/a"))
                 Files.createSymbolicLink(linkOrion, root.toPath().fileSystem.getPath("/data/data/com.orion.emu/files/b"))
+                Files.createSymbolicLink(linkMod, root.toPath().fileSystem.getPath("/data/data/com.orion.mod/files/c"))
             } catch (e: Exception) {
                 Assume.assumeNoException("Symlinks unsupported in this test environment", e)
                 return
             }
 
-            assertEquals(2, OldPaths.fix(listOf(linkWin.toFile(), linkOrion.toFile())))
-            assertEquals("/data/data/com.orion.mod/files/a", Files.readSymbolicLink(linkWin).toString())
-            assertEquals("/data/data/com.orion.mod/files/b", Files.readSymbolicLink(linkOrion).toString())
+            assertEquals(3, OldPaths.fix(listOf(linkWin.toFile(), linkOrion.toFile(), linkMod.toFile())))
+            assertEquals("/data/data/com.orion.lrp/files/a", Files.readSymbolicLink(linkWin).toString())
+            assertEquals("/data/data/com.orion.lrp/files/b", Files.readSymbolicLink(linkOrion).toString())
+            assertEquals("/data/data/com.orion.lrp/files/c", Files.readSymbolicLink(linkMod).toString())
         } finally {
             root.deleteRecursively()
         }
