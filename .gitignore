@@ -27,3 +27,4 @@ build/
 .wrangler/
 __pycache__/
 *.pyc
+pc-receiver/OrionDisplay.exe
