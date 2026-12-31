@@ -53,16 +53,19 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
 
     private lateinit var playContainer: FrameLayout
     private lateinit var surfaceView: SurfaceView
+    private lateinit var casView: GlCasSurfaceView
     private lateinit var statsPill: TextView
     private lateinit var controlsBar: LinearLayout
     private lateinit var touchToggleBtn: Button
     private lateinit var padToggleBtn: Button
     private lateinit var muteBtn: Button
     private lateinit var scaleBtn: Button
+    private lateinit var sharpBtn: Button
 
     private var streamW = 16
     private var streamH = 9
     private var fillScreen = false
+    private var sharpMode = GlCasSurfaceView.MODE_CAS
     private var touchEnabled = true
     private var padEnabled = true
     private var showPill = true
@@ -83,6 +86,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        sharpMode = prefs.getInt("sharp_mode", GlCasSurfaceView.MODE_CAS).coerceIn(GlCasSurfaceView.MODE_OFF, GlCasSurfaceView.MODE_PIXEL)
         client = DisplayLinkClient(this)
         acquireMulticastLock()
 
@@ -107,6 +111,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
     override fun onResume() {
         super.onResume()
         applyImmersiveUi()
+        runCatching { casView.onResume() }
         if (playContainer.visibility != View.VISIBLE) {
             client.startDiscovery()
         }
@@ -114,6 +119,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
 
     override fun onPause() {
         super.onPause()
+        runCatching { casView.onPause() }
         client.stopDiscovery()
     }
 
@@ -168,21 +174,28 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        client.setSurface(holder.surface)
+        if (sharpMode == GlCasSurfaceView.MODE_OFF) {
+            client.setSurface(holder.surface)
+        }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        client.setSurface(holder.surface)
+        if (sharpMode == GlCasSurfaceView.MODE_OFF) {
+            client.setSurface(holder.surface)
+        }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        client.setSurface(null)
+        if (sharpMode == GlCasSurfaceView.MODE_OFF) {
+            client.setSurface(null)
+        }
     }
 
     override fun onVideoSizeChanged(width: Int, height: Int) {
         if (width > 0 && height > 0) {
             streamW = width
             streamH = height
+            casView.setStreamSize(width, height)
             applyStreamOrientation(width > height)
             surfaceView.post { updateSurfaceLayout() }
         }
@@ -446,24 +459,45 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
             visibility = View.GONE
         }
 
+        val touchHandler = View.OnTouchListener { v, ev ->
+            if (!touchEnabled) return@OnTouchListener false
+            val w = v.width.toFloat()
+            val h = v.height.toFloat()
+            if (w <= 0f || h <= 0f) return@OnTouchListener false
+            val xNorm = (ev.x / w).coerceIn(0f, 1f)
+            val yNorm = (ev.y / h).coerceIn(0f, 1f)
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> client.sendTouch(DisplayLinkProtocol.TOUCH_DOWN, xNorm, yNorm)
+                MotionEvent.ACTION_MOVE -> client.sendTouch(DisplayLinkProtocol.TOUCH_MOVE, xNorm, yNorm)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> client.sendTouch(DisplayLinkProtocol.TOUCH_UP, xNorm, yNorm)
+            }
+            true
+        }
+
         surfaceView = SurfaceView(this).apply {
             holder.addCallback(this@DisplayLinkReceiverActivity)
-            setOnTouchListener { v, ev ->
-                if (!touchEnabled) return@setOnTouchListener false
-                val w = v.width.toFloat()
-                val h = v.height.toFloat()
-                if (w <= 0f || h <= 0f) return@setOnTouchListener false
-                val xNorm = (ev.x / w).coerceIn(0f, 1f)
-                val yNorm = (ev.y / h).coerceIn(0f, 1f)
-                when (ev.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> client.sendTouch(DisplayLinkProtocol.TOUCH_DOWN, xNorm, yNorm)
-                    MotionEvent.ACTION_MOVE -> client.sendTouch(DisplayLinkProtocol.TOUCH_MOVE, xNorm, yNorm)
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> client.sendTouch(DisplayLinkProtocol.TOUCH_UP, xNorm, yNorm)
+            setOnTouchListener(touchHandler)
+            visibility = if (sharpMode == GlCasSurfaceView.MODE_OFF) View.VISIBLE else View.GONE
+        }
+        casView = GlCasSurfaceView(
+            this,
+            onSurfaceReady = { surf ->
+                if (sharpMode != GlCasSurfaceView.MODE_OFF) {
+                    client.setSurface(surf)
                 }
-                true
-            }
+            },
+            onGlError = {
+                if (sharpMode != GlCasSurfaceView.MODE_OFF) {
+                    setSharpMode(GlCasSurfaceView.MODE_OFF)
+                }
+            },
+        ).apply {
+            setSharpMode(sharpMode)
+            setOnTouchListener(touchHandler)
+            visibility = if (sharpMode != GlCasSurfaceView.MODE_OFF) View.VISIBLE else View.GONE
         }
         playContainer.addView(surfaceView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        playContainer.addView(casView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
 
         statsPill = TextView(this).apply {
             text = "Display Link"
@@ -511,6 +545,15 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
             scaleBtn.text = if (fillScreen) "Fill" else "Fit"
             updateSurfaceLayout()
         }
+        sharpBtn = pillButton(sharpLabel(sharpMode), "#1E293B", "#7DD3FC") {
+            val next = when (sharpMode) {
+                GlCasSurfaceView.MODE_CAS -> GlCasSurfaceView.MODE_ULTRA
+                GlCasSurfaceView.MODE_ULTRA -> GlCasSurfaceView.MODE_PIXEL
+                GlCasSurfaceView.MODE_PIXEL -> GlCasSurfaceView.MODE_OFF
+                else -> GlCasSurfaceView.MODE_CAS
+            }
+            setSharpMode(next)
+        }
         val syncBtn = pillButton("Sync", "#1E293B", "#E2E8F0") {
             client.requestKeyframe()
             controlsBar.visibility = View.GONE
@@ -523,7 +566,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
             disconnectAndReturn()
         }
 
-        listOf(muteBtn, touchToggleBtn, padToggleBtn, scaleBtn, syncBtn, pillBtn, exitBtn).forEach { b ->
+        listOf(muteBtn, touchToggleBtn, padToggleBtn, scaleBtn, sharpBtn, syncBtn, pillBtn, exitBtn).forEach { b ->
             controlsBar.addView(b, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = dp(6)
             })
@@ -536,6 +579,38 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         )
 
         root.addView(playContainer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun sharpLabel(mode: Int): String = when (mode) {
+        GlCasSurfaceView.MODE_CAS -> "Scale: CAS"
+        GlCasSurfaceView.MODE_ULTRA -> "Scale: Ultra"
+        GlCasSurfaceView.MODE_PIXEL -> "Scale: Pixel"
+        else -> "Scale: Off"
+    }
+
+    private fun setSharpMode(next: Int) {
+        val prevOff = sharpMode == GlCasSurfaceView.MODE_OFF
+        val nextOff = next == GlCasSurfaceView.MODE_OFF
+        sharpMode = next
+        prefs.edit().putInt("sharp_mode", next).apply()
+        sharpBtn.text = sharpLabel(next)
+        casView.setSharpMode(next)
+        if (prevOff != nextOff) {
+            client.setSurface(null)
+            if (nextOff) {
+                casView.visibility = View.GONE
+                surfaceView.visibility = View.VISIBLE
+                val holderSurf = surfaceView.holder.surface
+                if (holderSurf != null && holderSurf.isValid) {
+                    client.setSurface(holderSurf)
+                }
+            } else {
+                surfaceView.visibility = View.GONE
+                casView.visibility = View.VISIBLE
+                casView.getDecoderSurface()?.let { client.setSurface(it) }
+            }
+            updateSurfaceLayout()
+        }
     }
 
     private fun isExternalGamepad(dev: InputDevice?): Boolean {
@@ -676,17 +751,23 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         val parentH = playContainer.height
         if (parentW <= 0 || parentH <= 0 || streamW <= 0 || streamH <= 0) return
 
-        val lp = surfaceView.layoutParams as FrameLayout.LayoutParams
+        val targetW: Int
+        val targetH: Int
         if (fillScreen) {
-            lp.width = parentW
-            lp.height = parentH
+            targetW = parentW
+            targetH = parentH
         } else {
             val scale = minOf(parentW.toFloat() / streamW, parentH.toFloat() / streamH)
-            lp.width = (streamW * scale).toInt().coerceAtLeast(1)
-            lp.height = (streamH * scale).toInt().coerceAtLeast(1)
+            targetW = (streamW * scale).toInt().coerceAtLeast(1)
+            targetH = (streamH * scale).toInt().coerceAtLeast(1)
         }
-        lp.gravity = Gravity.CENTER
-        surfaceView.layoutParams = lp
+        for (v in listOf(surfaceView, casView)) {
+            val lp = v.layoutParams as FrameLayout.LayoutParams
+            lp.width = targetW
+            lp.height = targetH
+            lp.gravity = Gravity.CENTER
+            v.layoutParams = lp
+        }
     }
 
     private fun sectionTitle(text: String) = TextView(this).apply {
