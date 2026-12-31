@@ -97,6 +97,7 @@ enum CtrlId {
     ID_BTN_FULLSCREEN,
     ID_BTN_SYNC,
     ID_BTN_SHARP,
+    ID_BTN_COLOR,
     ID_LIST_HOSTS,
     ID_EDIT_IP,
     ID_EDIT_PIN,
@@ -1037,12 +1038,12 @@ public:
         }
     }
 
-    void renderFrame(const DecodedFrame& frame, bool fillScreen, int sharpMode = 1) {
+    void renderFrame(const DecodedFrame& frame, bool fillScreen, int sharpMode = 1, int colorMode = 0) {
         std::lock_guard<std::mutex> lock(mtx_);
         if (!hwnd_ || viewW_ <= 0 || viewH_ <= 0 || frame.width <= 0 || frame.height <= 0) return;
 
         if (d3dReady_ && frame.isNv12) {
-            if (renderD3DNv12Locked(frame, fillScreen, sharpMode)) return;
+            if (renderD3DNv12Locked(frame, fillScreen, sharpMode, colorMode)) return;
         }
         renderGdiFallbackLocked(frame, fillScreen);
     }
@@ -1079,12 +1080,45 @@ public:
     }
 
 private:
+    struct ColorPreset {
+        float black, white, contrast, saturation;
+        float vibrance, lift, vignette, scanlines;
+        float tint[3];
+        float shadow[3];
+        float light[3];
+    };
+
+    static const ColorPreset& colorPresetFor(int mode) {
+        static const ColorPreset kPresets[8] = {
+            {0.000f, 1.000f, 1.00f, 1.00f, 0.00f, 0.00f, 0.00f, 0.00f, {1.00f, 1.00f, 1.00f}, {0.00f, 0.00f, 0.00f}, {0.00f, 0.00f, 0.00f}}, // Off
+            {0.000f, 1.000f, 1.07f, 1.28f, 0.36f, 0.00f, 0.00f, 0.00f, {1.00f, 1.00f, 1.00f}, {0.00f, 0.00f, 0.00f}, {0.00f, 0.00f, 0.00f}}, // Vivid
+            {0.015f, 0.985f, 1.24f, 1.14f, 0.00f, 0.00f, 0.00f, 0.00f, {1.00f, 1.00f, 1.00f}, {0.00f, 0.00f, 0.00f}, {0.00f, 0.00f, 0.00f}}, // Punchy
+            {0.000f, 1.000f, 1.00f, 1.10f, 0.18f, 0.14f, 0.00f, 0.00f, {1.00f, 1.00f, 1.00f}, {0.00f, 0.00f, 0.00f}, {0.00f, 0.00f, 0.00f}}, // Bright
+            {0.025f, 1.000f, 1.08f, 0.94f, 0.00f, 0.00f, 0.12f, 0.00f, {1.00f, 1.00f, 1.00f}, {0.00f, 0.02f, 0.04f}, {0.05f, 0.02f, -0.02f}}, // Cinema
+            {0.000f, 1.000f, 1.00f, 1.05f, 0.00f, 0.00f, 0.00f, 0.00f, {1.07f, 1.00f, 0.89f}, {0.00f, 0.00f, 0.00f}, {0.00f, 0.00f, 0.00f}}, // Warm
+            {0.000f, 1.000f, 1.00f, 1.04f, 0.00f, 0.00f, 0.00f, 0.00f, {0.91f, 1.00f, 1.09f}, {0.00f, 0.00f, 0.00f}, {0.00f, 0.00f, 0.00f}}, // Cool
+            {0.000f, 1.000f, 1.06f, 1.14f, 0.00f, 0.00f, 0.18f, 0.18f, {1.00f, 1.00f, 1.00f}, {0.00f, 0.00f, 0.00f}, {0.00f, 0.00f, 0.00f}}, // Retro
+        };
+        int idx = (mode >= 0 && mode < 8) ? mode : 0;
+        return kPresets[idx];
+    }
+
     struct CasConstants {
         float texelW;
         float texelH;
-        float sharpness;
+        float colorOn;
         float mode;
+        float gradeA[4];
+        float gradeB[4];
+        float gradeTint[4];
+        float gradeShadow[4];
+        float gradeLight[4];
+        float gradeRows;
+        float pad0;
+        float pad1;
+        float pad2;
     };
+    static_assert(sizeof(CasConstants) % 16 == 0, "D3D11 cbuffer size must be 16-byte aligned");
 
     void releaseTexturesLocked() {
         if (ySrv_) { ySrv_->Release(); ySrv_ = nullptr; }
@@ -1137,65 +1171,128 @@ private:
         static const char* kPsSrc = R"(
             cbuffer CasCB : register(b0) {
                 float2 uTexel;
-                float uSharpness;
+                float uColorOn;
                 float uMode;
+                float4 uGradeA;
+                float4 uGradeB;
+                float4 uGradeTint;
+                float4 uGradeShadow;
+                float4 uGradeLight;
+                float uGradeRows;
+                float3 uGradePad;
             };
             Texture2D<float> texY : register(t0);
             Texture2D<float2> texUV : register(t1);
             SamplerState samp : register(s0);
 
             float sampleY(float2 uvCoord) {
-                return saturate(1.16438 * (texY.Sample(samp, uvCoord) - 0.0625));
+                return saturate(1.16438 * (texY.Sample(samp, clamp(uvCoord, 0.0, 1.0)) - 0.0625));
+            }
+
+            float casLuma(float e, float b, float d, float f, float h, float mn, float mx, float sharp) {
+                float amp = clamp(min(mn, 2.0 - mx) / max(mx, 0.001), 0.0, 1.0);
+                amp = sqrt(amp);
+                float peak = -1.0 / lerp(8.0, 5.0, saturate(sharp));
+                float w = amp * peak;
+                float rcpW = 1.0 / max(1.0 + 4.0 * w, 0.001);
+                return saturate((b * w + d * w + f * w + h * w + e) * rcpW);
+            }
+
+            float3 gradeColor(float3 c, float2 uv) {
+                if (uColorOn < 0.5) return c;
+                c = clamp((c - uGradeA.x) * uGradeA.y, 0.0, 1.0);
+                float y = dot(c, float3(0.2126, 0.7152, 0.0722));
+                float chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+                c = y + (c - y) * (uGradeA.w + uGradeB.x * (1.0 - chroma));
+                c = (c - 0.5) * uGradeA.z + 0.5;
+                c *= uGradeTint.xyz;
+                y = dot(c, float3(0.2126, 0.7152, 0.0722));
+                float dark = 1.0 - y;
+                c += uGradeShadow.xyz * (dark * dark) + uGradeLight.xyz * (y * y);
+                float3 up = 1.0 - clamp(c, 0.0, 1.0);
+                c += uGradeB.y * (up * up);
+                if (uGradeB.z + uGradeB.w > 0.001) {
+                    float2 p = uv * 2.0 - 1.0;
+                    c *= 1.0 - uGradeB.z * dot(p, p);
+                    c *= 1.0 - uGradeB.w * abs(frac(uv.y * uGradeRows) - 0.5) * 2.0;
+                }
+                return saturate(c);
             }
 
             float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
                 float2 sampleUv = uv;
                 float e = sampleY(sampleUv);
                 float yOut = e;
-                if (uMode > 2.5) {
-                    float2 res = float2(1.0, 1.0) / max(uTexel, float2(0.0001, 0.0001));
+                float2 dx = float2(uTexel.x, 0.0);
+                float2 dy = float2(0.0, uTexel.y);
+
+                if (uMode > 3.5) {
+                    // 4: Pixel (Hermite crisp sub-pixel scaler)
+                    float2 res = float2(1.0, 1.0) / max(uTexel, float2(0.0002, 0.0002));
                     float2 p = uv * res + float2(0.5, 0.5);
                     float2 fl = floor(p);
                     float2 fr = p - fl;
                     float2 f3 = fr * fr * (3.0 - 2.0 * fr);
-                    sampleUv = clamp((fl + lerp(fr, f3, 0.85) - float2(0.5, 0.5)) * uTexel, 0.0, 1.0);
+                    sampleUv = clamp((fl + lerp(fr, f3, 0.88) - float2(0.5, 0.5)) * uTexel, 0.0, 1.0);
                     float crisp = sampleY(sampleUv);
                     float nb = (
-                        sampleY(clamp(sampleUv - float2(uTexel.x, 0.0), 0.0, 1.0)) +
-                        sampleY(clamp(sampleUv + float2(uTexel.x, 0.0), 0.0, 1.0)) +
-                        sampleY(clamp(sampleUv - float2(0.0, uTexel.y), 0.0, 1.0)) +
-                        sampleY(clamp(sampleUv + float2(0.0, uTexel.y), 0.0, 1.0))
+                        sampleY(sampleUv - dx) + sampleY(sampleUv + dx) +
+                        sampleY(sampleUv - dy) + sampleY(sampleUv + dy)
                     ) * 0.25;
                     yOut = saturate(crisp + (crisp - nb) * 0.35);
                 } else if (uMode > 0.5) {
-                    float2 dx = float2(uTexel.x, 0.0);
-                    float2 dy = float2(0.0, uTexel.y);
-                    float b = sampleY(clamp(uv - dy, 0.0, 1.0));
-                    float h = sampleY(clamp(uv + dy, 0.0, 1.0));
-                    float d = sampleY(clamp(uv - dx, 0.0, 1.0));
-                    float f = sampleY(clamp(uv + dx, 0.0, 1.0));
+                    float b = sampleY(uv - dy);
+                    float h = sampleY(uv + dy);
+                    float d = sampleY(uv - dx);
+                    float f = sampleY(uv + dx);
                     float mn = min(min(min(d, e), min(f, b)), h);
                     float mx = max(max(max(d, e), max(f, b)), h);
-                    if (uMode > 1.5) {
-                        float a = sampleY(clamp(uv - dx - dy, 0.0, 1.0));
-                        float c = sampleY(clamp(uv + dx - dy, 0.0, 1.0));
-                        float g = sampleY(clamp(uv - dx + dy, 0.0, 1.0));
-                        float i = sampleY(clamp(uv + dx + dy, 0.0, 1.0));
-                        mn = (mn + min(mn, min(min(a, c), min(g, i)))) * 0.5;
-                        mx = (mx + max(mx, max(max(a, c), max(g, i)))) * 0.5;
+
+                    if (uMode < 1.5) {
+                        // 1: AMD FidelityFX CAS
+                        yOut = casLuma(e, b, d, f, h, mn, mx, 0.65);
+                    } else {
+                        float a = sampleY(uv - dx - dy);
+                        float c = sampleY(uv + dx - dy);
+                        float g = sampleY(uv - dx + dy);
+                        float i = sampleY(uv + dx + dy);
+                        float mnAll = min(mn, min(min(a, c), min(g, i)));
+                        float mxAll = max(mx, max(max(a, c), max(g, i)));
+
+                        if (uMode < 2.5) {
+                            // 2: AMD FSR 1.0 style (Directional EASU + RCAS)
+                            float gx = (f - d) + 0.5 * ((c - a) + (i - g));
+                            float gy = (h - b) + 0.5 * ((g - a) + (i - c));
+                            float len = sqrt(gx * gx + gy * gy);
+                            float edgeW = clamp(len * 2.2, 0.0, 1.0);
+                            float2 tan = (len > 0.002) ? (float2(-gy, gx) / len) : float2(1.0, 0.0);
+                            float t1 = sampleY(uv - tan * uTexel * 0.45);
+                            float t2 = sampleY(uv + tan * uTexel * 0.45);
+                            float easu = lerp(e, clamp(0.60 * e + 0.20 * (t1 + t2), mnAll, mxAll), edgeW * 0.85);
+                            yOut = clamp(casLuma(easu, b, d, f, h, (mn + mnAll) * 0.5, (mx + mxAll) * 0.5, 0.88), mnAll, mxAll);
+                        } else {
+                            // 3: NVIDIA NIS style (Directional 4-angle sharpen)
+                            float hR = abs(d - e) + abs(f - e);
+                            float vR = abs(b - e) + abs(h - e);
+                            float d1R = abs(a - e) + abs(i - e);
+                            float d2R = abs(c - e) + abs(g - e);
+                            float wH = 1.0 / max(0.02 + hR * 6.0, 0.001);
+                            float wV = 1.0 / max(0.02 + vR * 6.0, 0.001);
+                            float wD1 = 0.7 / max(0.02 + d1R * 6.0, 0.001);
+                            float wD2 = 0.7 / max(0.02 + d2R * 6.0, 0.001);
+                            float sm = ((d + f) * (0.5 * wH) + (b + h) * (0.5 * wV) +
+                                        (a + i) * (0.5 * wD1) + (c + g) * (0.5 * wD2)) /
+                                       max(wH + wV + wD1 + wD2, 0.001);
+                            yOut = clamp(e + (e - sm) * 0.72, mnAll * 0.96, min(1.0, mxAll * 1.04));
+                        }
                     }
-                    float amp = clamp(min(mn, 2.0 - mx) / max(mx, 0.0001), 0.0, 1.0);
-                    amp = sqrt(amp);
-                    float peak = -1.0 / lerp(8.0, 5.0, saturate(uSharpness));
-                    float w = amp * peak;
-                    float rcpW = 1.0 / (1.0 + 4.0 * w);
-                    yOut = saturate((b * w + d * w + f * w + h * w + e) * rcpW);
                 }
                 float2 uvp = texUV.Sample(samp, sampleUv) - float2(0.5, 0.5);
                 float r = yOut + 1.59603 * uvp.y;
                 float g = yOut - 0.39176 * uvp.x - 0.81297 * uvp.y;
                 float bOut = yOut + 2.01723 * uvp.x;
-                return float4(saturate(float3(r, g, bOut)), 1.0);
+                float3 rgb = saturate(float3(r, g, bOut));
+                return float4(gradeColor(rgb, uv), 1.0);
             }
         )";
 
@@ -1234,7 +1331,7 @@ private:
         d3dReady_ = (vs_ && ps_ && psCb_ && sampler_ && rtv_);
     }
 
-    bool renderD3DNv12Locked(const DecodedFrame& f, bool fillScreen, int sharpMode) {
+    bool renderD3DNv12Locked(const DecodedFrame& f, bool fillScreen, int sharpMode, int colorMode) {
         if (!d3dDevice_ || !d3dContext_ || !swapChain_ || !rtv_) return false;
         if (texW_ != f.width || texH_ != f.height || !yTex_ || !uvTex_) {
             releaseTexturesLocked();
@@ -1276,12 +1373,39 @@ private:
             }
             d3dContext_->Unmap(uvTex_, 0);
         }
+
+        RECT dst{};
+        computeTargetRect(f.width, f.height, fillScreen, dst);
         if (psCb_ && SUCCEEDED(d3dContext_->Map(psCb_, 0, D3D11_MAP_WRITE_DISCARD, 0, &mr))) {
             auto* cb = static_cast<CasConstants*>(mr.pData);
             cb->texelW = 1.0f / static_cast<float>(std::max(16, f.width));
             cb->texelH = 1.0f / static_cast<float>(std::max(16, f.height));
-            cb->sharpness = (sharpMode == 2) ? 0.96f : 0.62f;
+            cb->colorOn = (colorMode > 0 && colorMode < 8) ? 1.0f : 0.0f;
             cb->mode = static_cast<float>(sharpMode);
+            const ColorPreset& cp = colorPresetFor(colorMode);
+            float whiteSpan = std::max(0.05f, cp.white - cp.black);
+            cb->gradeA[0] = cp.black;
+            cb->gradeA[1] = 1.0f / whiteSpan;
+            cb->gradeA[2] = cp.contrast;
+            cb->gradeA[3] = cp.saturation;
+            cb->gradeB[0] = cp.vibrance;
+            cb->gradeB[1] = cp.lift;
+            cb->gradeB[2] = cp.vignette;
+            cb->gradeB[3] = cp.scanlines;
+            cb->gradeTint[0] = cp.tint[0];
+            cb->gradeTint[1] = cp.tint[1];
+            cb->gradeTint[2] = cp.tint[2];
+            cb->gradeTint[3] = 0.0f;
+            cb->gradeShadow[0] = cp.shadow[0];
+            cb->gradeShadow[1] = cp.shadow[1];
+            cb->gradeShadow[2] = cp.shadow[2];
+            cb->gradeShadow[3] = 0.0f;
+            cb->gradeLight[0] = cp.light[0];
+            cb->gradeLight[1] = cp.light[1];
+            cb->gradeLight[2] = cp.light[2];
+            cb->gradeLight[3] = 0.0f;
+            cb->gradeRows = static_cast<float>(std::max<long>(16L, dst.bottom - dst.top)) * 0.5f;
+            cb->pad0 = cb->pad1 = cb->pad2 = 0.0f;
             d3dContext_->Unmap(psCb_, 0);
         }
 
@@ -1289,8 +1413,6 @@ private:
         d3dContext_->OMSetRenderTargets(1, &rtv_, nullptr);
         d3dContext_->ClearRenderTargetView(rtv_, clearColor);
 
-        RECT dst{};
-        computeTargetRect(f.width, f.height, fillScreen, dst);
         D3D11_VIEWPORT vp{};
         vp.TopLeftX = static_cast<float>(dst.left);
         vp.TopLeftY = static_cast<float>(dst.top);
@@ -1446,6 +1568,7 @@ public:
     HWND labelStats = nullptr;
     HWND btnFit = nullptr;
     HWND btnSharp = nullptr;
+    HWND btnColor = nullptr;
     HWND btnTouch = nullptr;
     HWND btnMute = nullptr;
     HWND btnFullscreen = nullptr;
@@ -1455,7 +1578,8 @@ public:
     std::atomic<bool> running{true};
     std::atomic<bool> streaming{false};
     std::atomic<bool> fillScreen{false};
-    std::atomic<int> sharpMode{1}; // 0=Off, 1=CAS, 2=Ultra, 3=Pixel
+    std::atomic<int> sharpMode{1}; // 0=Off, 1=CAS, 2=FSR1, 3=NIS, 4=Pixel
+    std::atomic<int> colorMode{0}; // 0=Off .. 7=Retro
     std::atomic<bool> touchEnabled{true};
     std::atomic<bool> padEnabled{true};
     std::atomic<bool> gamepadSeen{false};
@@ -2265,14 +2389,15 @@ void layoutWindows(int w, int h) {
     MoveWindow(g_app.videoCanvas, 0, barH, w, std::max(1, h - barH), TRUE);
     g_app.renderer.resize(w, std::max(1, h - barH));
 
-    MoveWindow(GetDlgItem(g_app.playPanel, ID_BTN_DISCONNECT), 10, 6, 86, 26, TRUE);
-    MoveWindow(g_app.btnFit, 102, 6, 48, 26, TRUE);
-    MoveWindow(g_app.btnSharp, 156, 6, 88, 26, TRUE);
-    MoveWindow(g_app.btnTouch, 250, 6, 84, 26, TRUE);
-    MoveWindow(g_app.btnMute, 340, 6, 60, 26, TRUE);
-    MoveWindow(g_app.btnFullscreen, 406, 6, 82, 26, TRUE);
-    MoveWindow(GetDlgItem(g_app.playPanel, ID_BTN_SYNC), 494, 6, 52, 26, TRUE);
-    MoveWindow(g_app.labelStats, 554, 10, std::max(100, w - 564), 20, TRUE);
+    MoveWindow(GetDlgItem(g_app.playPanel, ID_BTN_DISCONNECT), 8, 6, 82, 26, TRUE);
+    MoveWindow(g_app.btnFit, 95, 6, 44, 26, TRUE);
+    MoveWindow(g_app.btnSharp, 144, 6, 86, 26, TRUE);
+    MoveWindow(g_app.btnColor, 235, 6, 94, 26, TRUE);
+    MoveWindow(g_app.btnTouch, 334, 6, 80, 26, TRUE);
+    MoveWindow(g_app.btnMute, 419, 6, 58, 26, TRUE);
+    MoveWindow(g_app.btnFullscreen, 482, 6, 80, 26, TRUE);
+    MoveWindow(GetDlgItem(g_app.playPanel, ID_BTN_SYNC), 567, 6, 48, 26, TRUE);
+    MoveWindow(g_app.labelStats, 622, 10, std::max(100, w - 632), 20, TRUE);
 }
 
 LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -2366,25 +2491,27 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(tip, WM_SETFONT, reinterpret_cast<WPARAM>(g_app.uiFont), TRUE);
 
             // Playback container (hidden initially)
-            g_app.playPanel = CreateWindowW(L"OrionPanel", L"", WS_CHILD, 0, 0, 900, 560, hwnd, nullptr, nullptr, nullptr);
-            HWND bDisc = CreateWindowW(L"BUTTON", L"Disconnect", WS_CHILD | WS_VISIBLE, 10, 6, 86, 26, g_app.playPanel,
+            g_app.playPanel = CreateWindowW(L"OrionPanel", L"", WS_CHILD, 0, 0, 960, 560, hwnd, nullptr, nullptr, nullptr);
+            HWND bDisc = CreateWindowW(L"BUTTON", L"Disconnect", WS_CHILD | WS_VISIBLE, 8, 6, 82, 26, g_app.playPanel,
                                        reinterpret_cast<HMENU>(ID_BTN_DISCONNECT), nullptr, nullptr);
-            g_app.btnFit = CreateWindowW(L"BUTTON", L"Fit", WS_CHILD | WS_VISIBLE, 102, 6, 48, 26, g_app.playPanel,
+            g_app.btnFit = CreateWindowW(L"BUTTON", L"Fit", WS_CHILD | WS_VISIBLE, 95, 6, 44, 26, g_app.playPanel,
                                          reinterpret_cast<HMENU>(ID_BTN_FIT), nullptr, nullptr);
-            g_app.btnSharp = CreateWindowW(L"BUTTON", L"Scale: CAS", WS_CHILD | WS_VISIBLE, 156, 6, 88, 26, g_app.playPanel,
+            g_app.btnSharp = CreateWindowW(L"BUTTON", L"Scale: CAS", WS_CHILD | WS_VISIBLE, 144, 6, 86, 26, g_app.playPanel,
                                            reinterpret_cast<HMENU>(ID_BTN_SHARP), nullptr, nullptr);
-            g_app.btnTouch = CreateWindowW(L"BUTTON", L"Touch: ON", WS_CHILD | WS_VISIBLE, 250, 6, 84, 26, g_app.playPanel,
+            g_app.btnColor = CreateWindowW(L"BUTTON", L"Color: Off", WS_CHILD | WS_VISIBLE, 235, 6, 94, 26, g_app.playPanel,
+                                           reinterpret_cast<HMENU>(ID_BTN_COLOR), nullptr, nullptr);
+            g_app.btnTouch = CreateWindowW(L"BUTTON", L"Touch: ON", WS_CHILD | WS_VISIBLE, 334, 6, 80, 26, g_app.playPanel,
                                            reinterpret_cast<HMENU>(ID_BTN_TOUCH), nullptr, nullptr);
-            g_app.btnMute = CreateWindowW(L"BUTTON", L"Mute", WS_CHILD | WS_VISIBLE, 340, 6, 60, 26, g_app.playPanel,
+            g_app.btnMute = CreateWindowW(L"BUTTON", L"Mute", WS_CHILD | WS_VISIBLE, 419, 6, 58, 26, g_app.playPanel,
                                           reinterpret_cast<HMENU>(ID_BTN_MUTE), nullptr, nullptr);
-            g_app.btnFullscreen = CreateWindowW(L"BUTTON", L"Fullscreen", WS_CHILD | WS_VISIBLE, 406, 6, 82, 26, g_app.playPanel,
+            g_app.btnFullscreen = CreateWindowW(L"BUTTON", L"Fullscreen", WS_CHILD | WS_VISIBLE, 482, 6, 80, 26, g_app.playPanel,
                                                 reinterpret_cast<HMENU>(ID_BTN_FULLSCREEN), nullptr, nullptr);
-            HWND bSync = CreateWindowW(L"BUTTON", L"Sync", WS_CHILD | WS_VISIBLE, 494, 6, 52, 26, g_app.playPanel,
+            HWND bSync = CreateWindowW(L"BUTTON", L"Sync", WS_CHILD | WS_VISIBLE, 567, 6, 48, 26, g_app.playPanel,
                                        reinterpret_cast<HMENU>(ID_BTN_SYNC), nullptr, nullptr);
             g_app.labelStats = CreateWindowW(L"STATIC", L"Connecting...", WS_CHILD | WS_VISIBLE | SS_RIGHT,
-                                             554, 10, 336, 20, g_app.playPanel, nullptr, nullptr, nullptr);
+                                             622, 10, 328, 20, g_app.playPanel, nullptr, nullptr, nullptr);
 
-            for (HWND c : {bDisc, g_app.btnFit, g_app.btnSharp, g_app.btnTouch, g_app.btnMute, g_app.btnFullscreen, bSync, g_app.labelStats}) {
+            for (HWND c : {bDisc, g_app.btnFit, g_app.btnSharp, g_app.btnColor, g_app.btnTouch, g_app.btnMute, g_app.btnFullscreen, bSync, g_app.labelStats}) {
                 SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(g_app.uiFont), TRUE);
             }
 
@@ -2397,7 +2524,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             RegisterClassW(&wc);
 
             g_app.videoCanvas = CreateWindowW(L"OrionVideoCanvas", L"", WS_CHILD | WS_VISIBLE,
-                                              0, 38, 900, 522, g_app.playPanel, nullptr, GetModuleHandleW(nullptr), nullptr);
+                                              0, 38, 960, 522, g_app.playPanel, nullptr, GetModuleHandleW(nullptr), nullptr);
             g_app.renderer.attachWindow(g_app.videoCanvas);
             g_app.initXInput();
             g_app.startDiscovery();
@@ -2477,10 +2604,21 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 g_app.fillScreen.store(next);
                 SetWindowTextW(g_app.btnFit, next ? L"Fill" : L"Fit");
             } else if (id == ID_BTN_SHARP) {
-                int next = (g_app.sharpMode.load() + 1) % 4;
+                int next = (g_app.sharpMode.load() + 1) % 5;
                 g_app.sharpMode.store(next);
-                const wchar_t* lbl = (next == 1) ? L"Scale: CAS" : (next == 2 ? L"Scale: Ultra" : (next == 3 ? L"Scale: Pixel" : L"Scale: Off"));
+                const wchar_t* lbl = (next == 1) ? L"Scale: CAS"
+                    : (next == 2 ? L"Scale: FSR1"
+                    : (next == 3 ? L"Scale: NIS"
+                    : (next == 4 ? L"Scale: Pixel" : L"Scale: Off")));
                 SetWindowTextW(g_app.btnSharp, lbl);
+            } else if (id == ID_BTN_COLOR) {
+                int next = (g_app.colorMode.load() + 1) % 8;
+                g_app.colorMode.store(next);
+                static const wchar_t* kColorLabels[8] = {
+                    L"Color: Off", L"Color: Vivid", L"Color: Punchy", L"Color: Bright",
+                    L"Color: Cinema", L"Color: Warm", L"Color: Cool", L"Color: Retro"
+                };
+                SetWindowTextW(g_app.btnColor, kColorLabels[next]);
             } else if (id == ID_BTN_TOUCH) {
                 bool next = !g_app.touchEnabled.load();
                 g_app.touchEnabled.store(next);
@@ -2547,7 +2685,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     std::lock_guard<std::mutex> lock(g_app.frameMtx);
                     f = std::move(g_app.latestFrame);
                 }
-                g_app.renderer.renderFrame(f, g_app.fillScreen.load(), g_app.sharpMode.load());
+                g_app.renderer.renderFrame(f, g_app.fillScreen.load(), g_app.sharpMode.load(), g_app.colorMode.load());
             }
             return 0;
         }
@@ -2584,7 +2722,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int nCmdShow) {
         L"OrionDisplayLinkPc",
         L"Orion Display Link — PC Receiver",
         WS_OVERLAPPEDWINDOW,
-        CW_USEDEFAULT, CW_USEDEFAULT, 900, 560,
+        CW_USEDEFAULT, CW_USEDEFAULT, 960, 560,
         nullptr, nullptr, hInst, nullptr
     );
     ShowWindow(hwnd, nCmdShow);

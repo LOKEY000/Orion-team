@@ -72,6 +72,19 @@ class LowLatencyVideoDecoder {
         return false
     }
 
+    fun switchSurface(newSurface: Surface): Boolean = synchronized(lock) {
+        val mc = codec ?: return false
+        if (!newSurface.isValid || Build.VERSION.SDK_INT < 29) return false
+        return try {
+            mc.setOutputSurface(newSurface)
+            this.surface = newSurface
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "setOutputSurface failed, will reconfigure: $t")
+            false
+        }
+    }
+
     private fun buildAvcFormat(
         width: Int,
         height: Int,

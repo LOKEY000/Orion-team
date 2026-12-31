@@ -124,9 +124,12 @@ class DisplayLinkClient(
             currentSurface = surface
             val info = ack
             if (surface != null && surface.isValid && info != null && info.ok) {
-                val cfg = cachedSpsPps ?: info.spsPps
-                videoDecoder.configure(surface, info.width, info.height, cfg)
-                needIdr = true
+                if (!videoDecoder.switchSurface(surface)) {
+                    assembler.reset()
+                    val cfg = cachedSpsPps ?: info.spsPps
+                    videoDecoder.configure(surface, info.width, info.height, cfg)
+                    needIdr = true
+                }
             } else if (surface == null) {
                 videoDecoder.release()
             }
@@ -485,6 +488,11 @@ class DisplayLinkClient(
                 if (step.requestIdr) requestKeyframe()
                 val frame = step.frame
                 if (frame != null) {
+                    if (frame.hasConfig || (cachedSpsPps == null && frame.keyFrame)) {
+                        extractAvcConfigNals(frame.data)?.let { cfg ->
+                            cachedSpsPps = cfg
+                        }
+                    }
                     val ok = videoDecoder.decode(frame.data, frame.keyFrame, frame.stampMs)
                     if (ok) return 1
                     requestKeyframe()
@@ -569,6 +577,36 @@ class DisplayLinkClient(
             message = lastMessage,
         )
         main.post { listener.onStatsChanged(snapshot) }
+    }
+
+    private fun extractAvcConfigNals(annexB: ByteArray): ByteArray? {
+        if (annexB.size < 8) return null
+        // Extract contiguous leading SPS/PPS NAL units (types 7 & 8) before slice/IDR NAL (1 or 5)
+        var i = 0
+        var lastConfigEnd = -1
+        while (i + 4 <= annexB.size) {
+            val scLen = when {
+                annexB[i].toInt() == 0 && annexB[i + 1].toInt() == 0 && annexB[i + 2].toInt() == 1 -> 3
+                i + 4 <= annexB.size && annexB[i].toInt() == 0 && annexB[i + 1].toInt() == 0 &&
+                    annexB[i + 2].toInt() == 0 && annexB[i + 3].toInt() == 1 -> 4
+                else -> 0
+            }
+            if (scLen == 0) {
+                i++
+                continue
+            }
+            val nalHdrIdx = i + scLen
+            if (nalHdrIdx >= annexB.size) break
+            val nalType = annexB[nalHdrIdx].toInt() and 0x1F
+            if (nalType == 5 || nalType == 1) {
+                return if (lastConfigEnd > 0) annexB.copyOfRange(0, i) else null
+            }
+            if (nalType == 7 || nalType == 8) {
+                lastConfigEnd = i
+            }
+            i = nalHdrIdx + 1
+        }
+        return null
     }
 
     companion object {

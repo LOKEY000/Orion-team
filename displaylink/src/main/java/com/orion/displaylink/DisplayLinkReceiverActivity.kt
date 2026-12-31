@@ -53,7 +53,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
 
     private lateinit var playContainer: FrameLayout
     private lateinit var surfaceView: SurfaceView
-    private lateinit var casView: GlCasSurfaceView
+    private lateinit var casView: CasTextureView
     private lateinit var statsPill: TextView
     private lateinit var controlsBar: LinearLayout
     private lateinit var touchToggleBtn: Button
@@ -61,11 +61,13 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
     private lateinit var muteBtn: Button
     private lateinit var scaleBtn: Button
     private lateinit var sharpBtn: Button
+    private lateinit var colorBtn: Button
 
     private var streamW = 16
     private var streamH = 9
     private var fillScreen = false
-    private var sharpMode = GlCasSurfaceView.MODE_CAS
+    private var sharpMode = CasTextureView.MODE_CAS
+    private var colorMode = CasTextureView.COLOR_OFF
     private var touchEnabled = true
     private var padEnabled = true
     private var showPill = true
@@ -86,7 +88,8 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        sharpMode = prefs.getInt("sharp_mode", GlCasSurfaceView.MODE_CAS).coerceIn(GlCasSurfaceView.MODE_OFF, GlCasSurfaceView.MODE_PIXEL)
+        sharpMode = prefs.getInt("sharp_mode", CasTextureView.MODE_CAS).coerceIn(CasTextureView.MODE_OFF, CasTextureView.MODE_PIXEL)
+        colorMode = prefs.getInt("color_preset", CasTextureView.COLOR_OFF).coerceIn(CasTextureView.COLOR_OFF, CasTextureView.COLOR_COUNT - 1)
         client = DisplayLinkClient(this)
         acquireMulticastLock()
 
@@ -111,7 +114,9 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
     override fun onResume() {
         super.onResume()
         applyImmersiveUi()
-        runCatching { casView.onResume() }
+        if (needsGlPipeline()) {
+            casView.requestFrameRender()
+        }
         if (playContainer.visibility != View.VISIBLE) {
             client.startDiscovery()
         }
@@ -119,7 +124,6 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
 
     override fun onPause() {
         super.onPause()
-        runCatching { casView.onPause() }
         client.stopDiscovery()
     }
 
@@ -139,7 +143,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         applyImmersiveUi()
-        surfaceView.post { updateSurfaceLayout() }
+        playContainer.post { updateSurfaceLayout() }
     }
 
     @Deprecated("Deprecated in Java")
@@ -174,19 +178,20 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        if (sharpMode == GlCasSurfaceView.MODE_OFF) {
+        if (!needsGlPipeline()) {
             client.setSurface(holder.surface)
+            casView.visibility = View.GONE
         }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        if (sharpMode == GlCasSurfaceView.MODE_OFF) {
+        if (!needsGlPipeline()) {
             client.setSurface(holder.surface)
         }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        if (sharpMode == GlCasSurfaceView.MODE_OFF) {
+        if (!needsGlPipeline()) {
             client.setSurface(null)
         }
     }
@@ -197,7 +202,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
             streamH = height
             casView.setStreamSize(width, height)
             applyStreamOrientation(width > height)
-            surfaceView.post { updateSurfaceLayout() }
+            playContainer.post { updateSurfaceLayout() }
         }
     }
 
@@ -231,7 +236,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
                     playContainer.visibility = View.VISIBLE
                     client.stopDiscovery()
                     applyStreamOrientation(streamW >= streamH)
-                    surfaceView.post { updateSurfaceLayout() }
+                    playContainer.post { updateSurfaceLayout() }
                 }
                 statsPill.visibility = if (showPill) View.VISIBLE else View.GONE
                 val resTag = if (stats.width > 0 && stats.height > 0) "${stats.width}x${stats.height}" else if (stats.height > 0) "${stats.height}p" else ""
@@ -477,24 +482,35 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         surfaceView = SurfaceView(this).apply {
             holder.addCallback(this@DisplayLinkReceiverActivity)
             setOnTouchListener(touchHandler)
-            visibility = if (sharpMode == GlCasSurfaceView.MODE_OFF) View.VISIBLE else View.GONE
+            visibility = if (!needsGlPipeline()) View.VISIBLE else View.GONE
         }
-        casView = GlCasSurfaceView(
+        casView = CasTextureView(
             this,
             onSurfaceReady = { surf ->
-                if (sharpMode != GlCasSurfaceView.MODE_OFF) {
-                    client.setSurface(surf)
+                if (needsGlPipeline()) {
+                    if (surf != null) {
+                        client.setSurface(surf)
+                        surfaceView.visibility = View.GONE
+                    } else if (playContainer.visibility == View.VISIBLE) {
+                        client.setSurface(null)
+                    }
                 }
             },
             onGlError = {
-                if (sharpMode != GlCasSurfaceView.MODE_OFF) {
-                    setSharpMode(GlCasSurfaceView.MODE_OFF)
+                if (needsGlPipeline()) {
+                    sharpMode = CasTextureView.MODE_OFF
+                    colorMode = CasTextureView.COLOR_OFF
+                    prefs.edit().putInt("sharp_mode", sharpMode).putInt("color_preset", colorMode).apply()
+                    sharpBtn.text = sharpLabel(sharpMode)
+                    colorBtn.text = CasTextureView.colorPresetFor(colorMode).label
+                    applyDisplayPipeline()
                 }
             },
         ).apply {
             setSharpMode(sharpMode)
+            setColorMode(colorMode)
             setOnTouchListener(touchHandler)
-            visibility = if (sharpMode != GlCasSurfaceView.MODE_OFF) View.VISIBLE else View.GONE
+            visibility = if (needsGlPipeline()) View.VISIBLE else View.GONE
         }
         playContainer.addView(surfaceView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         playContainer.addView(casView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
@@ -547,12 +563,16 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         }
         sharpBtn = pillButton(sharpLabel(sharpMode), "#1E293B", "#7DD3FC") {
             val next = when (sharpMode) {
-                GlCasSurfaceView.MODE_CAS -> GlCasSurfaceView.MODE_ULTRA
-                GlCasSurfaceView.MODE_ULTRA -> GlCasSurfaceView.MODE_PIXEL
-                GlCasSurfaceView.MODE_PIXEL -> GlCasSurfaceView.MODE_OFF
-                else -> GlCasSurfaceView.MODE_CAS
+                CasTextureView.MODE_CAS -> CasTextureView.MODE_FSR1
+                CasTextureView.MODE_FSR1 -> CasTextureView.MODE_NIS
+                CasTextureView.MODE_NIS -> CasTextureView.MODE_PIXEL
+                CasTextureView.MODE_PIXEL -> CasTextureView.MODE_OFF
+                else -> CasTextureView.MODE_CAS
             }
             setSharpMode(next)
+        }
+        colorBtn = pillButton(CasTextureView.colorPresetFor(colorMode).label, "#1E293B", "#C4B5FD") {
+            setColorMode((colorMode + 1) % CasTextureView.COLOR_COUNT)
         }
         val syncBtn = pillButton("Sync", "#1E293B", "#E2E8F0") {
             client.requestKeyframe()
@@ -566,7 +586,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
             disconnectAndReturn()
         }
 
-        listOf(muteBtn, touchToggleBtn, padToggleBtn, scaleBtn, sharpBtn, syncBtn, pillBtn, exitBtn).forEach { b ->
+        listOf(muteBtn, touchToggleBtn, padToggleBtn, scaleBtn, sharpBtn, colorBtn, syncBtn, pillBtn, exitBtn).forEach { b ->
             controlsBar.addView(b, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                 marginEnd = dp(6)
             })
@@ -581,36 +601,56 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         root.addView(playContainer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
     }
 
+    private fun needsGlPipeline(): Boolean = sharpMode != CasTextureView.MODE_OFF || colorMode != CasTextureView.COLOR_OFF
+
     private fun sharpLabel(mode: Int): String = when (mode) {
-        GlCasSurfaceView.MODE_CAS -> "Scale: CAS"
-        GlCasSurfaceView.MODE_ULTRA -> "Scale: Ultra"
-        GlCasSurfaceView.MODE_PIXEL -> "Scale: Pixel"
+        CasTextureView.MODE_CAS -> "Scale: CAS"
+        CasTextureView.MODE_FSR1 -> "Scale: FSR1"
+        CasTextureView.MODE_NIS -> "Scale: NIS"
+        CasTextureView.MODE_PIXEL -> "Scale: Pixel"
         else -> "Scale: Off"
     }
 
     private fun setSharpMode(next: Int) {
-        val prevOff = sharpMode == GlCasSurfaceView.MODE_OFF
-        val nextOff = next == GlCasSurfaceView.MODE_OFF
+        val wasGl = needsGlPipeline()
         sharpMode = next
         prefs.edit().putInt("sharp_mode", next).apply()
         sharpBtn.text = sharpLabel(next)
         casView.setSharpMode(next)
-        if (prevOff != nextOff) {
-            client.setSurface(null)
-            if (nextOff) {
-                casView.visibility = View.GONE
-                surfaceView.visibility = View.VISIBLE
-                val holderSurf = surfaceView.holder.surface
-                if (holderSurf != null && holderSurf.isValid) {
-                    client.setSurface(holderSurf)
-                }
-            } else {
-                surfaceView.visibility = View.GONE
-                casView.visibility = View.VISIBLE
-                casView.getDecoderSurface()?.let { client.setSurface(it) }
-            }
-            updateSurfaceLayout()
+        if (wasGl != needsGlPipeline()) {
+            applyDisplayPipeline()
         }
+    }
+
+    private fun setColorMode(next: Int) {
+        val wasGl = needsGlPipeline()
+        colorMode = next.coerceIn(0, CasTextureView.COLOR_COUNT - 1)
+        prefs.edit().putInt("color_preset", colorMode).apply()
+        colorBtn.text = CasTextureView.colorPresetFor(colorMode).label
+        casView.setColorMode(colorMode)
+        if (wasGl != needsGlPipeline()) {
+            applyDisplayPipeline()
+        }
+    }
+
+    private fun applyDisplayPipeline() {
+        val useGl = needsGlPipeline()
+        if (!useGl) {
+            surfaceView.visibility = View.VISIBLE
+            val holderSurf = surfaceView.holder.surface
+            if (holderSurf != null && holderSurf.isValid) {
+                client.setSurface(holderSurf)
+            }
+            casView.visibility = View.GONE
+        } else {
+            casView.visibility = View.VISIBLE
+            val existingCas = casView.getDecoderSurface()
+            if (existingCas != null && existingCas.isValid) {
+                client.setSurface(existingCas)
+                surfaceView.visibility = View.GONE
+            }
+        }
+        updateSurfaceLayout()
     }
 
     private fun isExternalGamepad(dev: InputDevice?): Boolean {
