@@ -227,9 +227,7 @@ interface GameSession {
     val casting: Boolean
     fun setCasting(on: Boolean)
     fun castStatus(): com.orion.emu.widget.GameStreamer.Status?
-    fun setCastTransport(mode: com.orion.emu.widget.GameStreamer.TransportMode)
     fun setCastPreset(preset: com.orion.emu.widget.GameStreamer.QualityPreset)
-    fun setCastBtPreset(preset: com.orion.emu.widget.GameStreamer.BtQualityPreset)
     fun setCastAdaptiveBitrate(enabled: Boolean)
     fun setCastAudio(on: Boolean)
     fun setCastPin(pin: String)

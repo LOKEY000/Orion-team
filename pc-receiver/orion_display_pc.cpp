@@ -89,6 +89,7 @@ constexpr UINT WM_APP_FRAME = WM_APP + 4;
 
 enum CtrlId {
     ID_BTN_CONNECT = 1001,
+    ID_BTN_ADB,
     ID_BTN_DISCONNECT,
     ID_BTN_FIT,
     ID_BTN_TOUCH,
@@ -1399,6 +1400,8 @@ public:
 
     SOCKET streamSock = INVALID_SOCKET;
     sockaddr_in hostAddr{};
+    std::atomic<bool> tcpMode{false};
+    std::mutex tcpSendMtx;
     std::atomic<int> pingMs{0};
     std::atomic<int> droppedTotal{0};
     std::atomic<int> pendingDrops{0};
@@ -1426,6 +1429,7 @@ public:
 
     void connect(const std::string& ip, int port, const std::string& pin) {
         disconnect();
+        tcpMode.store(false);
         streaming.store(true);
         droppedTotal.store(0);
         pendingDrops.store(0);
@@ -1434,17 +1438,40 @@ public:
         streamThread = std::thread([this, ip, port, pin] { runStreamLoop(ip, port, pin); });
     }
 
+    void connectAdb(const std::string& pin) {
+        disconnect();
+        tcpMode.store(true);
+        streaming.store(true);
+        droppedTotal.store(0);
+        pendingDrops.store(0);
+        pingMs.store(0);
+        setStatus("Setting up USB (ADB) tunnel...");
+        streamThread = std::thread([this, pin] { runAdbStreamLoop(pin); });
+    }
+
+    void sendControlPacket(const std::vector<uint8_t>& pkt) {
+        if (streamSock == INVALID_SOCKET) return;
+        if (tcpMode.load()) {
+            std::lock_guard<std::mutex> lock(tcpSendMtx);
+            if (streamSock == INVALID_SOCKET) return;
+            uint8_t lenBuf[4];
+            writeU32BE(lenBuf, static_cast<uint32_t>(pkt.size()));
+            send(streamSock, reinterpret_cast<const char*>(lenBuf), 4, 0);
+            send(streamSock, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()), 0);
+        } else {
+            sendto(streamSock, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()), 0,
+                   reinterpret_cast<const sockaddr*>(&hostAddr), sizeof(hostAddr));
+        }
+    }
+
     void disconnect() {
         bool wasStreaming = streaming.exchange(false);
         if (wasStreaming && streamSock != INVALID_SOCKET) {
             auto bye = packPacket(TYPE_BYE);
-            sendto(streamSock, reinterpret_cast<const char*>(bye.data()), static_cast<int>(bye.size()), 0,
-                   reinterpret_cast<const sockaddr*>(&hostAddr), sizeof(hostAddr));
-            // Also release remote gamepad so keys/sticks don't stick
+            sendControlPacket(bye);
             uint8_t gp[13]{};
             auto gpRelease = packPacket(TYPE_GAMEPAD, 0, 0, 0, 1, 0, gp, sizeof(gp));
-            sendto(streamSock, reinterpret_cast<const char*>(gpRelease.data()), static_cast<int>(gpRelease.size()), 0,
-                   reinterpret_cast<const sockaddr*>(&hostAddr), sizeof(hostAddr));
+            sendControlPacket(gpRelease);
         }
         if (streamSock != INVALID_SOCKET) {
             closesocket(streamSock);
@@ -1483,15 +1510,13 @@ public:
         writeU32BE(payload + 1, xb);
         writeU32BE(payload + 5, yb);
         auto pkt = packPacket(TYPE_TOUCH, 0, 0, 0, 1, 0, payload, sizeof(payload));
-        sendto(streamSock, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()), 0,
-               reinterpret_cast<const sockaddr*>(&hostAddr), sizeof(hostAddr));
+        sendControlPacket(pkt);
     }
 
     void requestKeyframe() {
         if (!streaming.load() || streamSock == INVALID_SOCKET) return;
         auto pkt = packPacket(TYPE_REQ_IDR);
-        sendto(streamSock, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()), 0,
-               reinterpret_cast<const sockaddr*>(&hostAddr), sizeof(hostAddr));
+        sendControlPacket(pkt);
     }
 
 private:
@@ -1585,6 +1610,218 @@ private:
             if (mainHwnd) PostMessageW(mainHwnd, WM_APP_HOSTS, 0, 0);
         }
         closesocket(sock);
+    }
+
+    static bool recvExact(SOCKET s, uint8_t* dst, size_t len) {
+        size_t got = 0;
+        while (got < len) {
+            int n = recv(s, reinterpret_cast<char*>(dst + got), static_cast<int>(len - got), 0);
+            if (n <= 0) return false;
+            got += static_cast<size_t>(n);
+        }
+        return true;
+    }
+
+    static bool readTcpFrame(SOCKET s, std::vector<uint8_t>& out) {
+        uint8_t hdr[4];
+        if (!recvExact(s, hdr, 4)) return false;
+        uint32_t len = readU32BE(hdr);
+        if (len < HEADER_BYTES || len > 1048576u) return false;
+        out.resize(len);
+        return recvExact(s, out.data(), len);
+    }
+
+    void runAdbStreamLoop(const std::string& pin) {
+        CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        std::wstring cmd = L"adb.exe forward tcp:" + std::to_wstring(DEFAULT_STREAM_PORT) + L" tcp:" + std::to_wstring(DEFAULT_STREAM_PORT);
+        if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 4000);
+            DWORD exitCode = 1;
+            GetExitCodeProcess(pi.hProcess, &exitCode);
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            if (exitCode != 0) {
+                setStatus("ADB forward failed. Enable USB Debugging on phone & connect USB cable.");
+                streaming.store(false);
+                CoUninitialize();
+                return;
+            }
+        } else {
+            setStatus("adb.exe not found. Put adb.exe in PATH or this folder (or use Wi-Fi / USB Tethering).");
+            streaming.store(false);
+            CoUninitialize();
+            return;
+        }
+
+        SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (sock == INVALID_SOCKET) {
+            setStatus("Failed to open TCP socket");
+            streaming.store(false);
+            CoUninitialize();
+            return;
+        }
+        BOOL nodelay = TRUE;
+        setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+        int rcvBuf = 1024 * 1024;
+        setsockopt(sock, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char*>(&rcvBuf), sizeof(rcvBuf));
+
+        sockaddr_in dst{};
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(DEFAULT_STREAM_PORT);
+        inet_pton(AF_INET, "127.0.0.1", &dst.sin_addr);
+        if (::connect(sock, reinterpret_cast<sockaddr*>(&dst), sizeof(dst)) == SOCKET_ERROR) {
+            closesocket(sock);
+            setStatus("Could not reach Orion Display Link over USB. Start streaming in Orion first.");
+            streaming.store(false);
+            CoUninitialize();
+            return;
+        }
+        streamSock = sock;
+
+        char pcName[MAX_COMPUTERNAME_LENGTH + 1]{};
+        DWORD pcLen = sizeof(pcName);
+        GetComputerNameA(pcName, &pcLen);
+        std::string devName = (pcName[0] ? std::string(pcName) : "Windows PC") + " (USB)";
+        std::string helloJson = "{\"v\":1,\"name\":\"" + jsonEscape(devName) + "\",\"pin\":\"" + jsonEscape(pin) + "\"}";
+        auto helloPkt = packPacket(TYPE_HELLO, 0, 0, 0, 1, 0,
+                                   reinterpret_cast<const uint8_t*>(helloJson.data()), helloJson.size());
+        sendControlPacket(helloPkt);
+
+        HelloAck ack{};
+        std::vector<uint8_t> frame;
+        if (!readTcpFrame(sock, frame)) {
+            closesocket(sock);
+            streamSock = INVALID_SOCKET;
+            setStatus("USB (ADB) handshake failed");
+            streaming.store(false);
+            CoUninitialize();
+            return;
+        }
+        PacketHeader ackHdr{};
+        if (parseHeader(frame.data(), frame.size(), ackHdr) && ackHdr.type == TYPE_HELLO_ACK) {
+            std::string json(reinterpret_cast<const char*>(frame.data() + ackHdr.payloadOffset), ackHdr.payloadLength);
+            if (!jsonBool(json, "ok", false)) {
+                setStatus(jsonString(json, "error", "Host rejected connection"));
+                closesocket(sock);
+                streamSock = INVALID_SOCKET;
+                streaming.store(false);
+                CoUninitialize();
+                return;
+            }
+            ack.ok = true;
+            ack.width = jsonInt(json, "width", 1280);
+            ack.height = jsonInt(json, "height", 720);
+            ack.fps = jsonInt(json, "fps", 60);
+            ack.audio = jsonBool(json, "audio", false);
+            ack.spsPps = decodeBase64(jsonString(json, "spsPps", ""));
+            ack.audioConfig = decodeBase64(jsonString(json, "audioCfg", ""));
+        }
+
+        if (!streaming.load() || !ack.ok) {
+            closesocket(sock);
+            streamSock = INVALID_SOCKET;
+            streaming.store(false);
+            CoUninitialize();
+            return;
+        }
+
+        currentStreamW = std::max(16, ack.width);
+        currentStreamH = std::max(16, ack.height);
+        if (!videoDecoder.init(currentStreamW, currentStreamH, ack.spsPps)) {
+            setStatus("Windows H.264 decoder failed to initialize");
+            closesocket(sock);
+            streamSock = INVALID_SOCKET;
+            streaming.store(false);
+            CoUninitialize();
+            return;
+        }
+
+        if (ack.audio) audioPlayer.start(ack.audioConfig);
+        PostMessageW(mainHwnd, WM_APP_STATE, 1, 0);
+        requestKeyframe();
+
+        pingThread = std::thread([this] { pingLoop(); });
+        xinputThread = std::thread([this] { xinputLoop(); });
+
+        DecodedFrame decoded;
+        uint64_t statStart = nowMs();
+        int framesInWin = 0;
+        uint64_t bytesInWin = 0;
+
+        while (streaming.load() && readTcpFrame(sock, frame)) {
+            uint64_t now = nowMs();
+            bytesInWin += frame.size();
+            PacketHeader hdr{};
+            if (!parseHeader(frame.data(), frame.size(), hdr)) continue;
+
+            if (hdr.type == TYPE_VIDEO_FRAG) {
+                bool isKey = (hdr.flags & FLAG_KEY_FRAME) != 0;
+                if (videoDecoder.decode(frame.data() + hdr.payloadOffset, hdr.payloadLength, hdr.stampMs, isKey, decoded)) {
+                    currentStreamW = decoded.width;
+                    currentStreamH = decoded.height;
+                    {
+                        std::lock_guard<std::mutex> lock(frameMtx);
+                        latestFrame = std::move(decoded);
+                        frameReady.store(true);
+                    }
+                    PostMessageW(mainHwnd, WM_APP_FRAME, 0, 0);
+                    ++framesInWin;
+                } else {
+                    requestKeyframe();
+                }
+            } else if (hdr.type == TYPE_AUDIO_AAC) {
+                if (hdr.payloadLength > 0) {
+                    if ((hdr.flags & FLAG_HAS_CONFIG) != 0) {
+                        if (!audioPlayer.isActive()) {
+                            std::vector<uint8_t> cfg(frame.data() + hdr.payloadOffset, frame.data() + hdr.payloadOffset + hdr.payloadLength);
+                            audioPlayer.start(cfg);
+                        }
+                    } else {
+                        if (!audioPlayer.isActive()) audioPlayer.start(ack.audioConfig);
+                        audioPlayer.offer(frame.data() + hdr.payloadOffset, hdr.payloadLength);
+                    }
+                }
+            } else if (hdr.type == TYPE_PONG) {
+                if (hdr.payloadLength >= 8) {
+                    uint64_t sentAt = readU64BE(frame.data() + hdr.payloadOffset);
+                    pingMs.store(static_cast<int>(std::clamp<int64_t>(static_cast<int64_t>(now - sentAt), 0, 9999)));
+                }
+            } else if (hdr.type == TYPE_BYE) {
+                setStatus("Host stopped Display Link");
+                break;
+            }
+
+            if (now - statStart >= 500) {
+                int fpsNow = static_cast<int>(framesInWin * 1000.0 / (now - statStart));
+                double mbpsNow = (bytesInWin * 8.0 / ((now - statStart) / 1000.0)) / 1000000.0;
+                char buf[160];
+                std::snprintf(buf, sizeof(buf), "USB %dp %d FPS · %dms · %.1f Mbps%s",
+                              currentStreamH, fpsNow, pingMs.load(), mbpsNow,
+                              gamepadSeen.load() ? " · XInput ON" : "");
+                {
+                    std::lock_guard<std::mutex> lock(statsMtx);
+                    pendingStatsText = buf;
+                }
+                PostMessageW(mainHwnd, WM_APP_STATUS, 1, 0);
+                framesInWin = 0;
+                bytesInWin = 0;
+                statStart = now;
+            }
+        }
+
+        streaming.store(false);
+        if (streamSock != INVALID_SOCKET) {
+            closesocket(streamSock);
+            streamSock = INVALID_SOCKET;
+        }
+        audioPlayer.stop();
+        videoDecoder.release();
+        PostMessageW(mainHwnd, WM_APP_STATE, 0, 0);
+        CoUninitialize();
     }
 
     void runStreamLoop(const std::string& ip, int port, const std::string& pin) {
@@ -1804,8 +2041,7 @@ private:
                 writeU64BE(payload, nowMs());
                 writeU32BE(payload + 8, static_cast<uint32_t>(std::max(0, drops)));
                 auto pkt = packPacket(TYPE_PING, 0, 0, 0, 1, 0, payload, sizeof(payload));
-                sendto(streamSock, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()), 0,
-                       reinterpret_cast<const sockaddr*>(&hostAddr), sizeof(hostAddr));
+                sendControlPacket(pkt);
             }
             for (int i = 0; i < 10 && streaming.load(); ++i) Sleep(100);
         }
@@ -1875,16 +2111,14 @@ private:
                         payload[12] = rt;
 
                         auto pkt = packPacket(TYPE_GAMEPAD, 0, 0, 0, 1, 0, payload, sizeof(payload));
-                        sendto(streamSock, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()), 0,
-                               reinterpret_cast<const sockaddr*>(&hostAddr), sizeof(hostAddr));
+                        sendControlPacket(pkt);
                     }
                 } else if (hadState) {
                     hadState = false;
                     gamepadSeen.store(false);
                     uint8_t empty[13]{};
                     auto pkt = packPacket(TYPE_GAMEPAD, 0, 0, 0, 1, 0, empty, sizeof(empty));
-                    sendto(streamSock, reinterpret_cast<const char*>(pkt.data()), static_cast<int>(pkt.size()), 0,
-                           reinterpret_cast<const sockaddr*>(&hostAddr), sizeof(hostAddr));
+                    sendControlPacket(pkt);
                 }
             }
             Sleep(8);
@@ -2039,8 +2273,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(g_app.editPin, WM_SETFONT, reinterpret_cast<WPARAM>(g_app.uiFont), TRUE);
 
             HWND btnConn = CreateWindowW(L"BUTTON", L"Connect", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
-                                         530, 356, 194, 34, g_app.lobbyPanel, reinterpret_cast<HMENU>(ID_BTN_CONNECT), nullptr, nullptr);
+                                         530, 356, 94, 34, g_app.lobbyPanel, reinterpret_cast<HMENU>(ID_BTN_CONNECT), nullptr, nullptr);
             SendMessageW(btnConn, WM_SETFONT, reinterpret_cast<WPARAM>(g_app.uiFont), TRUE);
+
+            HWND btnAdb = CreateWindowW(L"BUTTON", L"USB (ADB)", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                        630, 356, 94, 34, g_app.lobbyPanel, reinterpret_cast<HMENU>(ID_BTN_ADB), nullptr, nullptr);
+            SendMessageW(btnAdb, WM_SETFONT, reinterpret_cast<WPARAM>(g_app.uiFont), TRUE);
 
             HWND tip = CreateWindowW(L"STATIC",
                                      L"Tip: Plug in any Xbox / XInput / Bluetooth PC controller — it automatically controls your phone's game.\nDouble-click video or press F11 for Fullscreen. Esc disconnects.",
@@ -2145,6 +2383,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     raw = raw.substr(0, colon);
                 }
                 g_app.connect(raw, port, pin);
+            } else if (id == ID_BTN_ADB) {
+                wchar_t pinBuf[32]{};
+                GetWindowTextW(g_app.editPin, pinBuf, 32);
+                g_app.connectAdb(wideToUtf8(pinBuf));
             } else if (id == ID_BTN_DISCONNECT) {
                 if (g_isFullscreen) toggleFullscreen(hwnd);
                 g_app.disconnect();

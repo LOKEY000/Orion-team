@@ -106,7 +106,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         buildPlayUi(root)
         setContentView(root)
         applyImmersiveUi()
-        applyTransportTab(selectedTransport, fromUser = false)
+        applyTransportTab(DisplayLinkProtocol.TRANSPORT_WIFI, fromUser = false)
 
         val autoIp = intent?.getStringExtra(EXTRA_HOST_IP).orEmpty()
         val autoPin = intent?.getStringExtra(EXTRA_PIN).orEmpty()
@@ -122,11 +122,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         super.onResume()
         applyImmersiveUi()
         if (playContainer.visibility != View.VISIBLE) {
-            if (selectedTransport == DisplayLinkProtocol.TRANSPORT_WIFI) {
-                client.startDiscovery()
-            } else {
-                refreshBluetoothList()
-            }
+            client.startDiscovery()
         }
     }
 
@@ -231,7 +227,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
                 }
                 statsPill.visibility = if (showPill) View.VISIBLE else View.GONE
                 val resTag = if (stats.height > 0) "${stats.height}p" else ""
-                val modeTag = if (stats.transportMode == DisplayLinkProtocol.TRANSPORT_BLUETOOTH) "BT" else "Wi-Fi"
+                val modeTag = "Wi-Fi"
                 val padTag = if (stats.gamepadActive && padEnabled) " · PAD" else ""
                 val dropTag = if (stats.droppedFrames > 0) " · drop ${stats.droppedFrames}" else ""
                 statsPill.text = String.format(
@@ -250,11 +246,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
             DisplayLinkClient.State.ERROR -> {
                 playContainer.visibility = View.GONE
                 lobbyContainer.visibility = View.VISIBLE
-                if (selectedTransport == DisplayLinkProtocol.TRANSPORT_WIFI) {
-                    client.startDiscovery()
-                } else {
-                    refreshBluetoothList()
-                }
+                client.startDiscovery()
                 statusBanner.visibility = View.VISIBLE
                 statusBanner.text = stats.message.ifBlank { "Connection failed" }
                 statusBanner.setTextColor(Color.parseColor("#FCA5A5"))
@@ -263,11 +255,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
             DisplayLinkClient.State.DISCONNECTED, DisplayLinkClient.State.IDLE -> {
                 playContainer.visibility = View.GONE
                 lobbyContainer.visibility = View.VISIBLE
-                if (selectedTransport == DisplayLinkProtocol.TRANSPORT_WIFI) {
-                    client.startDiscovery()
-                } else {
-                    refreshBluetoothList()
-                }
+                client.startDiscovery()
             }
         }
     }
@@ -329,7 +317,6 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         }
         modeBar.addView(wifiTabBtn)
         modeBar.addView(btTabBtn)
-        content.addView(modeBar)
 
         statusBanner = TextView(this).apply {
             visibility = View.GONE

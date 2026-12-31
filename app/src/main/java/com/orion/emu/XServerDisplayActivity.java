@@ -2059,13 +2059,6 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         return gameStreamer;
     }
 
-    private void ensureBluetoothConnectPermission() {
-        if (android.os.Build.VERSION.SDK_INT >= 31 &&
-                ActivityCompat.checkSelfPermission(this, android.Manifest.permission.BLUETOOTH_CONNECT) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(this, new String[]{android.Manifest.permission.BLUETOOTH_CONNECT}, 9201);
-        }
-    }
-
     @Override
     public boolean getCasting() {
         return gameStreamer != null && gameStreamer.isStreaming();
@@ -2080,9 +2073,6 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
         }
         final GameStreamer streamer = ensureStreamer();
         if (streamer == null) return;
-        if (on && streamer.getTransportMode() == GameStreamer.TransportMode.BLUETOOTH) {
-            ensureBluetoothConnectPermission();
-        }
         castExecutor.execute(() -> {
             if (on) {
                 boolean ok = streamer.start();
@@ -2090,8 +2080,7 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
                     String err = streamer.status().error;
                     layer.notice("Display Link", err.isEmpty() ? "Could not start Display Link" : err);
                 } else if (ok && layer != null) {
-                    boolean isBt = streamer.getTransportMode() == GameStreamer.TransportMode.BLUETOOTH;
-                    layer.notice("Display Link", isBt ? "Ready over Bluetooth" : "Ready on port " + com.orion.displaylink.DisplayLinkProtocol.DEFAULT_STREAM_PORT);
+                    layer.notice("Display Link", "Ready on port " + com.orion.displaylink.DisplayLinkProtocol.DEFAULT_STREAM_PORT);
                 }
             } else {
                 streamer.stop();
@@ -2106,26 +2095,9 @@ public class XServerDisplayActivity extends AppCompatActivity implements GameSes
     }
 
     @Override
-    public void setCastTransport(GameStreamer.TransportMode mode) {
-        GameStreamer streamer = ensureStreamer();
-        if (streamer != null) {
-            streamer.setTransportMode(mode);
-            if (mode == GameStreamer.TransportMode.BLUETOOTH) {
-                ensureBluetoothConnectPermission();
-            }
-        }
-    }
-
-    @Override
     public void setCastPreset(GameStreamer.QualityPreset preset) {
         GameStreamer streamer = ensureStreamer();
         if (streamer != null) streamer.setPreset(preset);
-    }
-
-    @Override
-    public void setCastBtPreset(GameStreamer.BtQualityPreset preset) {
-        GameStreamer streamer = ensureStreamer();
-        if (streamer != null) streamer.setBtPreset(preset);
     }
 
     @Override

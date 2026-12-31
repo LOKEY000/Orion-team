@@ -1,13 +1,6 @@
 package com.orion.emu.widget;
 
-import android.Manifest;
-import android.annotation.SuppressLint;
-import android.bluetooth.BluetoothAdapter;
-import android.bluetooth.BluetoothDevice;
-import android.bluetooth.BluetoothServerSocket;
-import android.bluetooth.BluetoothSocket;
 import android.content.Context;
-import android.content.pm.PackageManager;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
@@ -27,9 +20,10 @@ import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -49,14 +43,10 @@ public class GameStreamer {
     private static final int AUDIO_SAMPLE_RATE = 48_000;
     private static final int AUDIO_CHUNK_BYTES = 1024 * 4;
 
-    public enum TransportMode {
-        WIFI,
-        BLUETOOTH
-    }
-
     public enum QualityPreset {
         TABLET_FAST(544, 60, 4_500_000, "544p60"),
         HD_BALANCED(720, 60, 7_000_000, "720p60"),
+        FHD_ULTRA(1080, 60, 11_000_000, "1080p60"),
         WIFI_SAFE(544, 30, 3_000_000, "544p30");
 
         public final int shortSide;
@@ -65,23 +55,6 @@ public class GameStreamer {
         public final String label;
 
         QualityPreset(int shortSide, int fps, int bitrate, String label) {
-            this.shortSide = shortSide;
-            this.fps = fps;
-            this.bitrate = bitrate;
-            this.label = label;
-        }
-    }
-
-    public enum BtQualityPreset {
-        BT_SMOOTH(368, 24, 680_000, "360p24"),
-        BT_CLEAR(480, 30, 1_100_000, "480p30");
-
-        public final int shortSide;
-        public final int fps;
-        public final int bitrate;
-        public final String label;
-
-        BtQualityPreset(int shortSide, int fps, int bitrate, String label) {
             this.shortSide = shortSide;
             this.fps = fps;
             this.bitrate = bitrate;
@@ -103,9 +76,7 @@ public class GameStreamer {
         public final boolean starting;
         public final boolean dimmed;
         public final boolean audioOn;
-        public final TransportMode transportMode;
         public final QualityPreset preset;
-        public final BtQualityPreset btPreset;
         public final boolean adaptiveBitrate;
         public final int width;
         public final int height;
@@ -121,8 +92,7 @@ public class GameStreamer {
 
         public Status(
                 boolean active, boolean starting, boolean dimmed, boolean audioOn,
-                TransportMode transportMode, QualityPreset preset, BtQualityPreset btPreset,
-                boolean adaptiveBitrate, int width, int height, int fps,
+                QualityPreset preset, boolean adaptiveBitrate, int width, int height, int fps,
                 String pin, List<String> hostIps, String clientName, String clientIp,
                 int streamFps, float mbps, float targetBitrateMbps, String error
         ) {
@@ -130,9 +100,7 @@ public class GameStreamer {
             this.starting = starting;
             this.dimmed = dimmed;
             this.audioOn = audioOn;
-            this.transportMode = transportMode;
             this.preset = preset;
-            this.btPreset = btPreset;
             this.adaptiveBitrate = adaptiveBitrate;
             this.width = width;
             this.height = height;
@@ -178,25 +146,20 @@ public class GameStreamer {
     private DatagramSocket streamSock, discoverySock;
     private ExecutorService sendExecutor;
 
-    // Bluetooth RFCOMM state
-    private BluetoothServerSocket btServerSock;
-    private volatile BluetoothSocket btClientSock;
-    private volatile OutputStream btClientOut;
-    private volatile String btClientName = "";
-    private final Object btSendLock = new Object();
-    private byte[] btPendingVideoPacket;
-    private boolean btPendingVideoKey;
-    private final ArrayDeque<byte[]> btAudioQueue = new ArrayDeque<>(4);
+    // USB (ADB forward) loopback TCP socket
+    private ServerSocket tcpServerSock;
+    private volatile Socket tcpClientSock;
+    private volatile OutputStream tcpClientOut;
+    private volatile String tcpClientName = "";
+    private ExecutorService tcpSendExecutor;
+    private Thread tcpAcceptThread;
 
-    private Thread controlThread, discoveryThread, drainThread, audioThread, btAcceptThread, btSendThread;
+    private Thread controlThread, discoveryThread, drainThread, audioThread;
 
     private volatile boolean streaming, starting, paused, audioRunning, phoneDimmed;
-    private volatile TransportMode transportMode = TransportMode.WIFI;
     private volatile QualityPreset preset = QualityPreset.TABLET_FAST;
-    private volatile BtQualityPreset btPreset = BtQualityPreset.BT_CLEAR;
     private volatile boolean adaptiveBitrate = true;
-    private volatile boolean wifiAudioWanted = true;
-    private volatile boolean btAudioWanted = false;
+    private volatile boolean audioWanted = true;
     private volatile String pin = "";
     private volatile String lastError = "";
     private volatile ClientEndpoint client;
@@ -236,28 +199,12 @@ public class GameStreamer {
         return phoneDimmed;
     }
 
-    public TransportMode getTransportMode() {
-        return transportMode;
-    }
-
-    public void setTransportMode(TransportMode mode) {
-        if (mode != null) this.transportMode = mode;
-    }
-
     public QualityPreset getPreset() {
         return preset;
     }
 
     public void setPreset(QualityPreset preset) {
         if (preset != null) this.preset = preset;
-    }
-
-    public BtQualityPreset getBtPreset() {
-        return btPreset;
-    }
-
-    public void setBtPreset(BtQualityPreset btPreset) {
-        if (btPreset != null) this.btPreset = btPreset;
     }
 
     public boolean isAdaptiveBitrate() {
@@ -269,15 +216,11 @@ public class GameStreamer {
     }
 
     public boolean isAudioWanted() {
-        return transportMode == TransportMode.BLUETOOTH ? btAudioWanted : wifiAudioWanted;
+        return audioWanted;
     }
 
     public void setAudioWanted(boolean wanted) {
-        if (transportMode == TransportMode.BLUETOOTH) {
-            this.btAudioWanted = wanted;
-        } else {
-            this.wifiAudioWanted = wanted;
-        }
+        this.audioWanted = wanted;
     }
 
     public String getPin() {
@@ -307,22 +250,16 @@ public class GameStreamer {
 
     public Status status() {
         ClientEndpoint c = client;
-        String activeName = transportMode == TransportMode.BLUETOOTH
-                ? (btClientSock != null ? btClientName : "")
-                : (c != null ? c.name : "");
-        String activeAddr = transportMode == TransportMode.BLUETOOTH
-                ? (btClientSock != null ? "Bluetooth RFCOMM" : "")
-                : (c != null ? c.address.getHostAddress() : "");
-        int baseBitrate = transportMode == TransportMode.BLUETOOTH ? btPreset.bitrate : preset.bitrate;
+        String activeName = c != null ? c.name : (tcpClientSock != null ? tcpClientName : "");
+        String activeAddr = c != null ? c.address.getHostAddress() : (tcpClientSock != null ? "USB (ADB)" : "");
+        int baseBitrate = preset.bitrate;
         float targetMbps = (activeBitrate > 0 ? activeBitrate : baseBitrate) / 1_000_000f;
         return new Status(
                 streaming,
                 starting,
                 phoneDimmed,
                 streaming ? audioRunning : isAudioWanted(),
-                transportMode,
                 preset,
-                btPreset,
                 adaptiveBitrate,
                 width,
                 height,
@@ -353,11 +290,6 @@ public class GameStreamer {
             return false;
         }
 
-        TransportMode mode = this.transportMode;
-        if (mode == TransportMode.BLUETOOTH && !checkBluetoothReady()) {
-            return false;
-        }
-
         starting = true;
         lastError = "";
         measuredFps = 0;
@@ -365,15 +297,15 @@ public class GameStreamer {
         cachedSpsPps = null;
         cachedAudioConfig = null;
         client = null;
-        btClientName = "";
+        tcpClientName = "";
         paused = false;
         cleanPingStreak = 0;
 
         try {
-            int shortTarget = mode == TransportMode.BLUETOOTH ? btPreset.shortSide : preset.shortSide;
-            int maxLong = mode == TransportMode.BLUETOOTH ? 864 : 1280;
-            int baseBitrate = mode == TransportMode.BLUETOOTH ? btPreset.bitrate : preset.bitrate;
-            int baseFps = mode == TransportMode.BLUETOOTH ? btPreset.fps : preset.fps;
+            int shortTarget = preset.shortSide;
+            int maxLong = (preset == QualityPreset.FHD_ULTRA) ? 1920 : 1280;
+            int baseBitrate = preset.bitrate;
+            int baseFps = preset.fps;
 
             Pair<Integer, Integer> aligned = DisplayLinkProtocol.INSTANCE.computeAlignedStreamSize(vw, vh, shortTarget, maxLong);
             width = aligned.getFirst();
@@ -400,19 +332,19 @@ public class GameStreamer {
             inputSurface = encoder.createInputSurface();
             encoder.start();
 
-            if (mode == TransportMode.BLUETOOTH) {
-                if (!startBluetoothServer()) {
-                    cleanup(true);
-                    return false;
-                }
-            } else {
                 streamSock = new DatagramSocket(new InetSocketAddress(DisplayLinkProtocol.DEFAULT_STREAM_PORT));
                 streamSock.setReuseAddress(true);
                 streamSock.setSendBufferSize(512 * 1024);
                 streamSock.setReceiveBufferSize(128 * 1024);
                 streamSock.setSoTimeout(500);
                 sendExecutor = Executors.newSingleThreadExecutor(r -> new Thread(r, "GameStreamer-tx"));
-            }
+                try {
+                    tcpServerSock = new ServerSocket();
+                    tcpServerSock.setReuseAddress(true);
+                    tcpServerSock.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), DisplayLinkProtocol.DEFAULT_STREAM_PORT), 2);
+                    tcpSendExecutor = Executors.newSingleThreadExecutor(r -> new Thread(r, "GameStreamer-tcptx"));
+                } catch (Throwable ignored) {
+                }
 
             view.nativeSetRecordingPaused(false);
             if (!view.nativeStartRecording(inputSurface, targetFps)) {
@@ -427,16 +359,13 @@ public class GameStreamer {
             drainThread = new Thread(this::drainVideoLoop, "GameStreamer-video");
             drainThread.start();
 
-            if (mode == TransportMode.BLUETOOTH) {
-                btSendThread = new Thread(this::btSendLoop, "GameStreamer-bttx");
-                btSendThread.start();
-                btAcceptThread = new Thread(this::btAcceptLoop, "GameStreamer-btacc");
-                btAcceptThread.start();
-            } else {
-                controlThread = new Thread(this::controlRxLoop, "GameStreamer-ctrl");
-                controlThread.start();
-                discoveryThread = new Thread(this::discoveryLoop, "GameStreamer-disc");
-                discoveryThread.start();
+            controlThread = new Thread(this::controlRxLoop, "GameStreamer-ctrl");
+            controlThread.start();
+            discoveryThread = new Thread(this::discoveryLoop, "GameStreamer-disc");
+            discoveryThread.start();
+            if (tcpServerSock != null) {
+                tcpAcceptThread = new Thread(this::tcpAcceptLoop, "GameStreamer-tcpacc");
+                tcpAcceptThread.start();
             }
             requestSyncFrame();
             return true;
@@ -474,55 +403,7 @@ public class GameStreamer {
             } catch (Throwable ignored) {
             }
         }
-        OutputStream btOut = btClientOut;
-        if (btOut != null) {
-            try {
-                DisplayLinkProtocol.INSTANCE.writeStreamFrame(btOut, bye);
-                btOut.flush();
-            } catch (Throwable ignored) {
-            }
-        }
         cleanup(true);
-    }
-
-    private boolean checkBluetoothReady() {
-        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-        if (adapter == null) {
-            lastError = "Bluetooth hardware unavailable on this device";
-            return false;
-        }
-        if (Build.VERSION.SDK_INT >= 31 &&
-                context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-            lastError = "Allow Nearby Devices (Bluetooth) permission first";
-            return false;
-        }
-        if (!adapter.isEnabled()) {
-            lastError = "Turn on Bluetooth before starting Bluetooth stream";
-            return false;
-        }
-        return true;
-    }
-
-    @SuppressLint("MissingPermission")
-    private boolean startBluetoothServer() {
-        try {
-            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-            if (adapter == null) {
-                lastError = "Bluetooth unavailable";
-                return false;
-            }
-            btServerSock = adapter.listenUsingInsecureRfcommWithServiceRecord(
-                    DisplayLinkProtocol.BT_SERVICE_NAME,
-                    DisplayLinkProtocol.BT_SERVICE_UUID
-            );
-            return true;
-        } catch (SecurityException se) {
-            lastError = "Bluetooth permission required";
-            return false;
-        } catch (Throwable t) {
-            lastError = "Bluetooth listen failed: " + t.getMessage();
-            return false;
-        }
     }
 
     private static final class EncoderSelection {
@@ -625,7 +506,7 @@ public class GameStreamer {
     }
 
     private void adjustAdaptiveBitrate(int droppedDelta, int rttMs) {
-        if (!adaptiveBitrate || transportMode != TransportMode.WIFI) return;
+        if (!adaptiveBitrate) return;
         MediaCodec mc = encoder;
         if (mc == null || !streaming) return;
         long now = SystemClock.elapsedRealtime();
@@ -697,9 +578,7 @@ public class GameStreamer {
                     if (isConfig) {
                         cachedSpsPps = raw;
                     } else {
-                        boolean hasTarget = transportMode == TransportMode.BLUETOOTH
-                                ? (btClientOut != null)
-                                : (client != null);
+                        boolean hasTarget = (client != null || tcpClientOut != null);
                         if (hasTarget) {
                             byte[] sps = cachedSpsPps;
                             byte[] payload;
@@ -715,20 +594,7 @@ public class GameStreamer {
 
                             int seq = frameSeq.incrementAndGet();
                             int stamp = (int) (SystemClock.elapsedRealtime() & 0xFFFFFFFFL);
-                            if (transportMode == TransportMode.BLUETOOTH) {
-                                byte[] fullPkt = DisplayLinkProtocol.INSTANCE.packPacket(
-                                        DisplayLinkProtocol.TYPE_VIDEO_FRAG,
-                                        pktFlags,
-                                        seq,
-                                        0,
-                                        1,
-                                        stamp,
-                                        payload,
-                                        0,
-                                        payload.length
-                                );
-                                enqueueBtVideo(fullPkt, isKey);
-                            } else {
+
                                 ClientEndpoint target = client;
                                 if (target != null) {
                                     List<byte[]> frags = DisplayLinkProtocol.INSTANCE.fragmentVideoFrame(
@@ -736,7 +602,20 @@ public class GameStreamer {
                                     );
                                     sendBatch(target, frags);
                                 }
-                            }
+                                if (tcpClientOut != null) {
+                                    byte[] fullPkt = DisplayLinkProtocol.INSTANCE.packPacket(
+                                            DisplayLinkProtocol.TYPE_VIDEO_FRAG,
+                                            pktFlags,
+                                            seq,
+                                            0,
+                                            1,
+                                            stamp,
+                                            payload,
+                                            0,
+                                            payload.length
+                                    );
+                                    sendTcpFrame(fullPkt);
+                                }
                             framesSent++;
                             bytesSent += payload.length;
                         }
@@ -755,174 +634,6 @@ public class GameStreamer {
             } catch (Throwable t) {
                 if (streaming) Log.w(TAG, "Video drain error: " + t);
             }
-        }
-    }
-
-    private void enqueueBtVideo(byte[] pkt, boolean isKey) {
-        boolean requestIdrAfterOverwrite = false;
-        synchronized (btSendLock) {
-            // Never let old P-frames pile up over slow RFCOMM; overwrite old P-frame cleanly.
-            if (btPendingVideoPacket != null && !btPendingVideoKey && !isKey) {
-                requestIdrAfterOverwrite = true;
-            }
-            btPendingVideoPacket = pkt;
-            btPendingVideoKey = isKey;
-            btSendLock.notifyAll();
-        }
-        if (requestIdrAfterOverwrite) {
-            requestSyncFrame();
-        }
-    }
-
-    private void btSendLoop() {
-        while (streaming) {
-            byte[] videoPkt = null;
-            byte[] audioPkt = null;
-            synchronized (btSendLock) {
-                while (streaming && (btClientOut == null || (btPendingVideoPacket == null && btAudioQueue.isEmpty()))) {
-                    try {
-                        btSendLock.wait(250);
-                    } catch (InterruptedException ignored) {
-                        return;
-                    }
-                }
-                if (!streaming) break;
-                if (btPendingVideoPacket != null) {
-                    videoPkt = btPendingVideoPacket;
-                    btPendingVideoPacket = null;
-                    btPendingVideoKey = false;
-                }
-                if (!btAudioQueue.isEmpty()) {
-                    audioPkt = btAudioQueue.pollFirst();
-                }
-            }
-            OutputStream out = btClientOut;
-            if (out == null) continue;
-            try {
-                if (videoPkt != null) {
-                    DisplayLinkProtocol.INSTANCE.writeStreamFrame(out, videoPkt);
-                }
-                if (audioPkt != null) {
-                    DisplayLinkProtocol.INSTANCE.writeStreamFrame(out, audioPkt);
-                }
-                out.flush();
-            } catch (Throwable t) {
-                closeActiveBtClient();
-            }
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private void btAcceptLoop() {
-        while (streaming) {
-            BluetoothServerSocket srv = btServerSock;
-            if (srv == null) break;
-            try {
-                BluetoothSocket sock = srv.accept();
-                if (!streaming) {
-                    try { sock.close(); } catch (Throwable ignored) {}
-                    break;
-                }
-                closeActiveBtClient();
-                btClientSock = sock;
-                btClientOut = sock.getOutputStream();
-                BluetoothDevice dev = sock.getRemoteDevice();
-                String fallbackName = "Bluetooth Tablet";
-                try {
-                    if (dev != null && dev.getName() != null && !dev.getName().isEmpty()) {
-                        fallbackName = dev.getName();
-                    }
-                } catch (SecurityException ignored) {
-                }
-                btClientName = fallbackName;
-
-                InputStream in = sock.getInputStream();
-                OutputStream out = sock.getOutputStream();
-                while (streaming && btClientSock == sock) {
-                    byte[] frame = DisplayLinkProtocol.INSTANCE.readStreamFrame(in);
-                    if (frame == null) break;
-                    DisplayLinkProtocol.PacketHeader hdr = DisplayLinkProtocol.INSTANCE.parseHeader(frame, frame.length);
-                    if (hdr == null) continue;
-
-                    switch (hdr.getType()) {
-                        case DisplayLinkProtocol.TYPE_HELLO: {
-                            Pair<String, String> parsed = DisplayLinkProtocol.INSTANCE.parseHelloPayload(
-                                    frame, hdr.getPayloadOffset(), hdr.getPayloadLength()
-                            );
-                            String cname = parsed != null ? parsed.getFirst() : fallbackName;
-                            String rxPin = parsed != null ? parsed.getSecond() : "";
-                            String requiredPin = pin;
-                            if (!requiredPin.isEmpty() && !requiredPin.equals(rxPin)) {
-                                byte[] rejJson = DisplayLinkProtocol.INSTANCE.encodeHelloAck(
-                                        false, "Wrong PIN entered", 0, 0, 0, false, null, null
-                                );
-                                byte[] rej = DisplayLinkProtocol.INSTANCE.packPacket(
-                                        DisplayLinkProtocol.TYPE_HELLO_ACK, 0, 0, 0, 1, 0, rejJson, 0, rejJson.length
-                                );
-                                DisplayLinkProtocol.INSTANCE.writeStreamFrame(out, rej);
-                                out.flush();
-                                closeActiveBtClient();
-                            } else {
-                                btClientName = cname;
-                                byte[] ackJson = DisplayLinkProtocol.INSTANCE.encodeHelloAck(
-                                        true, "", width, height, targetFps, audioRunning, cachedSpsPps, cachedAudioConfig
-                                );
-                                byte[] ack = DisplayLinkProtocol.INSTANCE.packPacket(
-                                        DisplayLinkProtocol.TYPE_HELLO_ACK, 0, 0, 0, 1, 0, ackJson, 0, ackJson.length
-                                );
-                                DisplayLinkProtocol.INSTANCE.writeStreamFrame(out, ack);
-                                out.flush();
-                                requestSyncFrame();
-                            }
-                            break;
-                        }
-                        case DisplayLinkProtocol.TYPE_REQ_IDR:
-                            requestSyncFrame();
-                            break;
-                        case DisplayLinkProtocol.TYPE_PING: {
-                            byte[] payload = new byte[hdr.getPayloadLength()];
-                            System.arraycopy(frame, hdr.getPayloadOffset(), payload, 0, payload.length);
-                            byte[] pong = DisplayLinkProtocol.INSTANCE.packPacket(
-                                    DisplayLinkProtocol.TYPE_PONG, 0, 0, 0, 1, 0, payload, 0, payload.length
-                            );
-                            DisplayLinkProtocol.INSTANCE.writeStreamFrame(out, pong);
-                            out.flush();
-                            break;
-                        }
-                        case DisplayLinkProtocol.TYPE_TOUCH:
-                            handleRemoteTouchPacket(frame, hdr);
-                            break;
-                        case DisplayLinkProtocol.TYPE_GAMEPAD:
-                            handleRemoteGamepadPacket(frame, hdr);
-                            break;
-                        case DisplayLinkProtocol.TYPE_BYE:
-                            closeActiveBtClient();
-                            break;
-                    }
-                }
-                closeActiveBtClient();
-            } catch (Throwable t) {
-                if (streaming) Log.d(TAG, "BT accept loop cycle: " + t.getMessage());
-                closeActiveBtClient();
-            }
-        }
-    }
-
-    private void closeActiveBtClient() {
-        btClientOut = null;
-        BluetoothSocket sock = btClientSock;
-        btClientSock = null;
-        btClientName = "";
-        measuredFps = 0;
-        measuredMbps = 0f;
-        synchronized (btSendLock) {
-            btPendingVideoPacket = null;
-            btAudioQueue.clear();
-            btSendLock.notifyAll();
-        }
-        if (gamepadListener != null) gamepadListener.onRemoteGamepadRelease();
-        if (sock != null) {
-            try { sock.close(); } catch (Throwable ignored) {}
         }
     }
 
@@ -955,7 +666,7 @@ public class GameStreamer {
 
             MediaFormat format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, AUDIO_SAMPLE_RATE, 2);
             format.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
-            format.setInteger(MediaFormat.KEY_BIT_RATE, transportMode == TransportMode.BLUETOOTH ? 64_000 : 96_000);
+            format.setInteger(MediaFormat.KEY_BIT_RATE, 96_000);
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, AUDIO_CHUNK_BYTES * 2);
 
             audioEncoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
@@ -1039,20 +750,14 @@ public class GameStreamer {
                                     0,
                                     bytes.length
                             );
-                            if (transportMode == TransportMode.BLUETOOTH) {
-                                if (btClientOut != null) {
-                                    synchronized (btSendLock) {
-                                        if (btAudioQueue.size() >= 4) btAudioQueue.pollFirst();
-                                        btAudioQueue.addLast(pkt);
-                                        btSendLock.notifyAll();
-                                    }
-                                }
-                            } else {
+
                                 ClientEndpoint target = client;
                                 if (target != null) {
                                     sendSingle(target, pkt);
                                 }
-                            }
+                                if (tcpClientOut != null) {
+                                    sendTcpFrame(pkt);
+                                }
                         }
                         ac.releaseOutputBuffer(outIdx, false);
                     } else {
@@ -1362,14 +1067,15 @@ public class GameStreamer {
             sendExecutor.shutdownNow();
             sendExecutor = null;
         }
-        closeActiveBtClient();
+        closeActiveTcpClient();
         try {
-            if (btServerSock != null) btServerSock.close();
+            if (tcpServerSock != null) tcpServerSock.close();
         } catch (Throwable ignored) {
         }
-        btServerSock = null;
-        synchronized (btSendLock) {
-            btSendLock.notifyAll();
+        tcpServerSock = null;
+        if (tcpSendExecutor != null) {
+            tcpSendExecutor.shutdownNow();
+            tcpSendExecutor = null;
         }
         try {
             if (encoder != null) encoder.stop();
@@ -1388,5 +1094,119 @@ public class GameStreamer {
         paused = false;
         measuredFps = 0;
         measuredMbps = 0f;
+    }
+
+    private void sendTcpFrame(byte[] pkt) {
+        ExecutorService exec = tcpSendExecutor;
+        if (exec == null || exec.isShutdown()) return;
+        exec.execute(() -> {
+            OutputStream out = tcpClientOut;
+            if (out == null) return;
+            try {
+                DisplayLinkProtocol.INSTANCE.writeStreamFrame(out, pkt);
+                out.flush();
+            } catch (Throwable ignored) {
+                closeActiveTcpClient();
+            }
+        });
+    }
+
+    private void tcpAcceptLoop() {
+        while (streaming) {
+            ServerSocket srv = tcpServerSock;
+            if (srv == null || srv.isClosed()) break;
+            try {
+                Socket sock = srv.accept();
+                if (!streaming) {
+                    try { sock.close(); } catch (Throwable ignored) {}
+                    break;
+                }
+                closeActiveTcpClient();
+                sock.setTcpNoDelay(true);
+                sock.setSendBufferSize(512 * 1024);
+                tcpClientSock = sock;
+                tcpClientOut = sock.getOutputStream();
+                tcpClientName = "USB (ADB)";
+
+                InputStream in = sock.getInputStream();
+                OutputStream out = sock.getOutputStream();
+                while (streaming && tcpClientSock == sock) {
+                    byte[] frame = DisplayLinkProtocol.INSTANCE.readStreamFrame(in);
+                    if (frame == null) break;
+                    DisplayLinkProtocol.PacketHeader hdr = DisplayLinkProtocol.INSTANCE.parseHeader(frame, frame.length);
+                    if (hdr == null) continue;
+
+                    switch (hdr.getType()) {
+                        case DisplayLinkProtocol.TYPE_HELLO: {
+                            Pair<String, String> parsed = DisplayLinkProtocol.INSTANCE.parseHelloPayload(
+                                    frame, hdr.getPayloadOffset(), hdr.getPayloadLength()
+                            );
+                            String cname = parsed != null ? parsed.getFirst() : "PC (USB ADB)";
+                            String rxPin = parsed != null ? parsed.getSecond() : "";
+                            String requiredPin = pin;
+                            if (!requiredPin.isEmpty() && !requiredPin.equals(rxPin)) {
+                                byte[] rejJson = DisplayLinkProtocol.INSTANCE.encodeHelloAck(
+                                        false, "Wrong PIN entered", 0, 0, 0, false, null, null
+                                );
+                                byte[] rej = DisplayLinkProtocol.INSTANCE.packPacket(
+                                        DisplayLinkProtocol.TYPE_HELLO_ACK, 0, 0, 0, 1, 0, rejJson, 0, rejJson.length
+                                );
+                                DisplayLinkProtocol.INSTANCE.writeStreamFrame(out, rej);
+                                out.flush();
+                                closeActiveTcpClient();
+                            } else {
+                                tcpClientName = cname;
+                                byte[] ackJson = DisplayLinkProtocol.INSTANCE.encodeHelloAck(
+                                        true, "", width, height, targetFps, audioRunning, cachedSpsPps, cachedAudioConfig
+                                );
+                                byte[] ack = DisplayLinkProtocol.INSTANCE.packPacket(
+                                        DisplayLinkProtocol.TYPE_HELLO_ACK, 0, 0, 0, 1, 0, ackJson, 0, ackJson.length
+                                );
+                                DisplayLinkProtocol.INSTANCE.writeStreamFrame(out, ack);
+                                out.flush();
+                                requestSyncFrame();
+                            }
+                            break;
+                        }
+                        case DisplayLinkProtocol.TYPE_REQ_IDR:
+                            requestSyncFrame();
+                            break;
+                        case DisplayLinkProtocol.TYPE_PING: {
+                            byte[] payload = new byte[hdr.getPayloadLength()];
+                            System.arraycopy(frame, hdr.getPayloadOffset(), payload, 0, payload.length);
+                            byte[] pong = DisplayLinkProtocol.INSTANCE.packPacket(
+                                    DisplayLinkProtocol.TYPE_PONG, 0, 0, 0, 1, 0, payload, 0, payload.length
+                            );
+                            DisplayLinkProtocol.INSTANCE.writeStreamFrame(out, pong);
+                            out.flush();
+                            break;
+                        }
+                        case DisplayLinkProtocol.TYPE_TOUCH:
+                            handleRemoteTouchPacket(frame, hdr);
+                            break;
+                        case DisplayLinkProtocol.TYPE_GAMEPAD:
+                            handleRemoteGamepadPacket(frame, hdr);
+                            break;
+                        case DisplayLinkProtocol.TYPE_BYE:
+                            closeActiveTcpClient();
+                            break;
+                    }
+                }
+                closeActiveTcpClient();
+            } catch (Throwable t) {
+                if (streaming) Log.d(TAG, "TCP ADB accept cycle: " + t.getMessage());
+                closeActiveTcpClient();
+            }
+        }
+    }
+
+    private void closeActiveTcpClient() {
+        tcpClientOut = null;
+        Socket sock = tcpClientSock;
+        tcpClientSock = null;
+        tcpClientName = "";
+        if (sock != null) {
+            try { sock.close(); } catch (Throwable ignored) {}
+        }
     }
 }
