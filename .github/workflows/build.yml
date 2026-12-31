@@ -83,6 +83,9 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64
           bash pc-receiver/build_win.sh
+          mkdir -p dist-receiver
+          cp receiver/build/outputs/apk/smooth/receiver-smooth.apk dist-receiver/OrionDisplay-Receiver.apk
+          cp pc-receiver/OrionDisplay.exe dist-receiver/OrionDisplay.exe
       - uses: actions/upload-artifact@v4
         with:
           name: app-smooth
@@ -90,9 +93,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: orion-display-receiver
-          path: |
-            receiver/build/outputs/apk/smooth/receiver-smooth.apk
-            pc-receiver/OrionDisplay.exe
+          path: dist-receiver/
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
