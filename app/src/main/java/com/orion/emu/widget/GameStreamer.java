@@ -34,9 +34,9 @@ import kotlin.Pair;
 
 /**
  * Orion Host streamer for Display Link: encodes finished GL frames (before virtual touch controls)
- * sized cleanly from the active game capture rectangle at 16-pixel-aligned hardware H.264 sizes,
- * streams over either Wi-Fi / Phone Hotspot UDP (with optional adaptive bitrate) OR offline
- * Bluetooth RFCOMM, plus optional AAC audio and Tablet touch/controller passthrough.
+ * sized cleanly from the active game capture rectangle at encoder-aligned hardware H.264 sizes,
+ * streams over Wi-Fi / Phone Hotspot UDP (adaptive bitrate) or zero-overhead USB (ADB) TCP,
+ * plus optional AAC audio and tablet/PC touch + controller passthrough.
  */
 public class GameStreamer {
     private static final String TAG = "GameStreamer";
@@ -303,7 +303,14 @@ public class GameStreamer {
 
         try {
             int shortTarget = preset.shortSide;
-            int maxLong = (preset == QualityPreset.FHD_ULTRA) ? 1920 : 1280;
+            int maxLong;
+            if (preset == QualityPreset.FHD_ULTRA) {
+                maxLong = 2560;
+            } else if (preset == QualityPreset.HD_BALANCED) {
+                maxLong = 1728;
+            } else {
+                maxLong = 1280;
+            }
             int baseBitrate = preset.bitrate;
             int baseFps = preset.fps;
 
@@ -313,7 +320,7 @@ public class GameStreamer {
             targetFps = baseFps;
             activeBitrate = baseBitrate;
 
-            EncoderSelection enc = findEncoder(width, height, activeBitrate, targetFps);
+            EncoderSelection enc = findEncoder(vw, vh, width, height, activeBitrate, targetFps);
             if (enc == null) {
                 lastError = "No hardware H.264 encoder available for " + width + "x" + height;
                 return false;
@@ -337,6 +344,10 @@ public class GameStreamer {
                 streamSock.setSendBufferSize(512 * 1024);
                 streamSock.setReceiveBufferSize(128 * 1024);
                 streamSock.setSoTimeout(500);
+                try {
+                    streamSock.setTrafficClass(0xB8);
+                } catch (Throwable ignored) {
+                }
                 sendExecutor = Executors.newSingleThreadExecutor(r -> new Thread(r, "GameStreamer-tx"));
                 try {
                     tcpServerSock = new ServerSocket();
@@ -420,35 +431,49 @@ public class GameStreamer {
         }
     }
 
-    private EncoderSelection findEncoder(int w, int h, int bitrate, int fps) {
+    private EncoderSelection findEncoder(int srcW, int srcH, int w, int h, int bitrate, int fps) {
         MediaCodecList list = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
-        int[][] candidates = new int[][] {
-                {w, h, fps},
-                {w, h, Math.min(fps, 30)},
-                {Math.min(w, 960), Math.min(h, 544), Math.min(fps, 30)},
-                {848, 480, Math.min(fps, 30)},
-                {640, 368, 24}
-        };
+        List<int[]> candidates = new ArrayList<>();
+        candidates.add(new int[] {w, h, fps});
+        if (fps > 30) {
+            candidates.add(new int[] {w, h, 30});
+        }
+        if (w > 1920) {
+            Pair<Integer, Integer> cap1920 = DisplayLinkProtocol.INSTANCE.computeAlignedStreamSize(srcW, srcH, h, 1920);
+            candidates.add(new int[] {cap1920.getFirst(), cap1920.getSecond(), fps});
+            if (fps > 30) candidates.add(new int[] {cap1920.getFirst(), cap1920.getSecond(), 30});
+        }
+        if (Math.min(w, h) > 720) {
+            Pair<Integer, Integer> hd = DisplayLinkProtocol.INSTANCE.computeAlignedStreamSize(srcW, srcH, 720, 1728);
+            candidates.add(new int[] {hd.getFirst(), hd.getSecond(), fps});
+            if (fps > 30) candidates.add(new int[] {hd.getFirst(), hd.getSecond(), 30});
+        }
+        if (Math.min(w, h) > 544) {
+            Pair<Integer, Integer> sd = DisplayLinkProtocol.INSTANCE.computeAlignedStreamSize(srcW, srcH, 544, 1280);
+            candidates.add(new int[] {sd.getFirst(), sd.getSecond(), Math.min(fps, 30)});
+        }
+        candidates.add(new int[] {848, 480, Math.min(fps, 30)});
+        candidates.add(new int[] {640, 368, 24});
+
         for (int[] c : candidates) {
-            int cw = ((c[0] + 8) / 16) * 16;
-            int ch = ((c[1] + 8) / 16) * 16;
+            int cw = c[0];
+            int ch = c[1];
             int cfps = c[2];
             MediaFormat probe = minimalAvcFormat(cw, ch, bitrate, cfps);
             String found = list.findEncoderForFormat(probe);
             if (found != null) {
                 return new EncoderSelection(found, cw, ch, cfps);
             }
-            // Fallback: check VideoCapabilities directly for vendor encoders picky about optional probe keys
-            String capMatched = findCapableHardwareAvc(list, cw, ch);
+            EncoderSelection capMatched = findCapableHardwareAvc(list, cw, ch, cfps);
             if (capMatched != null) {
-                return new EncoderSelection(capMatched, cw, ch, cfps);
+                return capMatched;
             }
         }
         return null;
     }
 
-    private String findCapableHardwareAvc(MediaCodecList list, int w, int h) {
-        String softwareFallback = null;
+    private EncoderSelection findCapableHardwareAvc(MediaCodecList list, int w, int h, int fps) {
+        EncoderSelection softwareFallback = null;
         for (MediaCodecInfo info : list.getCodecInfos()) {
             if (!info.isEncoder()) continue;
             for (String type : info.getSupportedTypes()) {
@@ -456,12 +481,19 @@ public class GameStreamer {
                 try {
                     MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(type);
                     MediaCodecInfo.VideoCapabilities vcaps = caps != null ? caps.getVideoCapabilities() : null;
-                    if (vcaps != null && vcaps.isSizeSupported(w, h)) {
+                    if (vcaps == null) continue;
+                    int aw = Math.max(2, vcaps.getWidthAlignment());
+                    int ah = Math.max(2, vcaps.getHeightAlignment());
+                    int alignedW = ((w + aw / 2) / aw) * aw;
+                    int alignedH = ((h + ah / 2) / ah) * ah;
+                    if (vcaps.isSizeSupported(alignedW, alignedH)) {
                         boolean sw = Build.VERSION.SDK_INT >= 29
                                 ? info.isSoftwareOnly()
                                 : (info.getName().toLowerCase().contains("omx.google") || info.getName().toLowerCase().contains("c2.android"));
-                        if (!sw) return info.getName();
-                        if (softwareFallback == null) softwareFallback = info.getName();
+                        if (!sw) return new EncoderSelection(info.getName(), alignedW, alignedH, fps);
+                        if (softwareFallback == null) {
+                            softwareFallback = new EncoderSelection(info.getName(), alignedW, alignedH, fps);
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
@@ -600,7 +632,7 @@ public class GameStreamer {
                                     List<byte[]> frags = DisplayLinkProtocol.INSTANCE.fragmentVideoFrame(
                                             seq, payload, pktFlags, stamp, DisplayLinkProtocol.MAX_FRAG_PAYLOAD
                                     );
-                                    sendBatch(target, frags);
+                                    sendBatch(target, frags, isKey);
                                 }
                                 if (tcpClientOut != null) {
                                     byte[] fullPkt = DisplayLinkProtocol.INSTANCE.packPacket(
@@ -614,7 +646,7 @@ public class GameStreamer {
                                             0,
                                             payload.length
                                     );
-                                    sendTcpFrame(fullPkt);
+                                    sendTcpFrame(fullPkt, isKey);
                                 }
                             framesSent++;
                             bytesSent += payload.length;
@@ -976,18 +1008,32 @@ public class GameStreamer {
         );
     }
 
-    private void sendBatch(ClientEndpoint target, List<byte[]> pkts) {
+    private final AtomicInteger pendingUdpFrames = new AtomicInteger(0);
+    private final AtomicInteger pendingTcpFrames = new AtomicInteger(0);
+
+    private void sendBatch(ClientEndpoint target, List<byte[]> pkts, boolean isKey) {
         ExecutorService exec = sendExecutor;
         if (exec == null || exec.isShutdown() || pkts.isEmpty()) return;
+        int qDepth = pendingUdpFrames.get();
+        if (!isKey && qDepth >= 2) {
+            requestSyncFrame();
+            return;
+        }
+        if (qDepth >= 4) return;
+        pendingUdpFrames.incrementAndGet();
         final List<byte[]> copy = new ArrayList<>(pkts);
         exec.execute(() -> {
-            DatagramSocket sock = streamSock;
-            if (sock == null || sock.isClosed()) return;
-            for (byte[] pkt : copy) {
-                try {
-                    sock.send(new DatagramPacket(pkt, pkt.length, target.address, target.port));
-                } catch (Throwable ignored) {
+            try {
+                DatagramSocket sock = streamSock;
+                if (sock == null || sock.isClosed()) return;
+                for (byte[] pkt : copy) {
+                    try {
+                        sock.send(new DatagramPacket(pkt, pkt.length, target.address, target.port));
+                    } catch (Throwable ignored) {
+                    }
                 }
+            } finally {
+                pendingUdpFrames.decrementAndGet();
             }
         });
     }
@@ -1063,6 +1109,7 @@ public class GameStreamer {
         } catch (Throwable ignored) {
         }
         streamSock = null;
+        pendingUdpFrames.set(0);
         if (sendExecutor != null) {
             sendExecutor.shutdownNow();
             sendExecutor = null;
@@ -1073,6 +1120,7 @@ public class GameStreamer {
         } catch (Throwable ignored) {
         }
         tcpServerSock = null;
+        pendingTcpFrames.set(0);
         if (tcpSendExecutor != null) {
             tcpSendExecutor.shutdownNow();
             tcpSendExecutor = null;
@@ -1097,16 +1145,31 @@ public class GameStreamer {
     }
 
     private void sendTcpFrame(byte[] pkt) {
+        sendTcpFrame(pkt, true);
+    }
+
+    private void sendTcpFrame(byte[] pkt, boolean isImportant) {
         ExecutorService exec = tcpSendExecutor;
         if (exec == null || exec.isShutdown()) return;
+        int qDepth = pendingTcpFrames.get();
+        if (!isImportant && qDepth >= 2) {
+            requestSyncFrame();
+            return;
+        }
+        if (qDepth >= 4) return;
+        pendingTcpFrames.incrementAndGet();
         exec.execute(() -> {
-            OutputStream out = tcpClientOut;
-            if (out == null) return;
             try {
-                DisplayLinkProtocol.INSTANCE.writeStreamFrame(out, pkt);
-                out.flush();
-            } catch (Throwable ignored) {
-                closeActiveTcpClient();
+                OutputStream out = tcpClientOut;
+                if (out == null) return;
+                try {
+                    DisplayLinkProtocol.INSTANCE.writeStreamFrame(out, pkt);
+                    out.flush();
+                } catch (Throwable ignored) {
+                    closeActiveTcpClient();
+                }
+            } finally {
+                pendingTcpFrames.decrementAndGet();
             }
         });
     }

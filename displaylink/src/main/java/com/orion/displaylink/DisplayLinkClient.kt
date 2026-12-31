@@ -1,9 +1,5 @@
 package com.orion.displaylink
 
-import android.annotation.SuppressLint
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothSocket
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -11,7 +7,6 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
-import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -21,19 +16,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Receiver-side Display Link engine: auto-discovers hosts over LAN/Hotspot UDP OR connects to a
- * paired phone directly over offline Bluetooth RFCOMM, manages low-latency H.264 + AAC playback,
- * reports dropped frames for adaptive bitrate, and forwards touch + Bluetooth/USB controller input.
+ * Receiver-side Display Link engine: auto-discovers hosts over LAN/Hotspot UDP, manages low-latency
+ * H.264 + AAC playback, reports dropped frames for adaptive bitrate, and forwards touch + USB/BT
+ * controller input back to Orion on the phone.
  */
 class DisplayLinkClient(
     private val listener: Listener,
 ) {
     enum class State { IDLE, CONNECTING, STREAMING, ERROR, DISCONNECTED }
-
-    data class BluetoothDeviceInfo(
-        val name: String,
-        val address: String,
-    )
 
     data class Stats(
         val state: State,
@@ -70,15 +60,9 @@ class DisplayLinkClient(
     // Stream state
     @Volatile
     private var streaming = false
-    @Volatile
-    private var activeTransport = DisplayLinkProtocol.TRANSPORT_WIFI
     private var streamSocket: DatagramSocket? = null
     private var hostAddress: InetAddress? = null
     private var hostPort: Int = DisplayLinkProtocol.DEFAULT_STREAM_PORT
-    private var btSocket: BluetoothSocket? = null
-    @Volatile
-    private var btOutStream: OutputStream? = null
-    private val btWriteLock = Any()
 
     private var streamThread: Thread? = null
     private var pingThread: Thread? = null
@@ -134,24 +118,6 @@ class DisplayLinkClient(
         discoveryThread = null
     }
 
-    @SuppressLint("MissingPermission")
-    fun pairedBluetoothDevices(): List<BluetoothDeviceInfo> {
-        val adapter = runCatching { BluetoothAdapter.getDefaultAdapter() }.getOrNull() ?: return emptyList()
-        return try {
-            val bonded: Set<BluetoothDevice> = adapter.bondedDevices ?: emptySet()
-            bonded.map { dev ->
-                val label = runCatching { dev.name }.getOrNull()?.takeIf { it.isNotBlank() } ?: dev.address
-                BluetoothDeviceInfo(name = label, address = dev.address)
-            }.sortedBy { it.name.lowercase() }
-        } catch (se: SecurityException) {
-            Log.w(TAG, "Bluetooth connect permission missing: $se")
-            emptyList()
-        } catch (t: Throwable) {
-            Log.w(TAG, "Could not query bonded Bluetooth devices: $t")
-            emptyList()
-        }
-    }
-
     fun setSurface(surface: Surface?) {
         var needIdr = false
         synchronized(surfaceLock) {
@@ -177,7 +143,6 @@ class DisplayLinkClient(
         discovered: DisplayLinkProtocol.DiscoveredHost? = null,
     ) {
         disconnect()
-        activeTransport = DisplayLinkProtocol.TRANSPORT_WIFI
         hostName = discovered?.name ?: ip
         gameTitle = discovered?.game ?: "Orion Game"
         droppedTotal = 0
@@ -191,26 +156,6 @@ class DisplayLinkClient(
         streamThread = Thread({ runUdpStreamLoop(ip.trim(), port, pin) }, "DL-UdpStream").apply { start() }
     }
 
-    fun connectBluetooth(
-        deviceAddress: String,
-        deviceName: String = "",
-        pin: String = "",
-    ) {
-        disconnect()
-        activeTransport = DisplayLinkProtocol.TRANSPORT_BLUETOOTH
-        hostName = deviceName.ifBlank { deviceAddress }
-        gameTitle = "Orion Game"
-        droppedTotal = 0
-        pendingDroppedForPing.set(0)
-        pingMs = 0
-        lastMessage = "Connecting over Bluetooth to $hostName..."
-        state = State.CONNECTING
-        streaming = true
-        emitStats(0, 0f)
-
-        streamThread = Thread({ runBluetoothStreamLoop(deviceAddress.trim(), pin) }, "DL-BtStream").apply { start() }
-    }
-
     fun requestKeyframe() {
         if (!streaming) return
         val pkt = DisplayLinkProtocol.packPacket(DisplayLinkProtocol.TYPE_REQ_IDR)
@@ -221,8 +166,7 @@ class DisplayLinkClient(
         if (!streaming) return
         if (action == DisplayLinkProtocol.TOUCH_MOVE) {
             val now = SystemClock.elapsedRealtime()
-            val minGap = if (activeTransport == DisplayLinkProtocol.TRANSPORT_BLUETOOTH) 20L else 8L
-            if (now - lastTouchMoveSentMs < minGap) return
+            if (now - lastTouchMoveSentMs < 8L) return
             lastTouchMoveSentMs = now
         }
         val payload = DisplayLinkProtocol.encodeTouchPayload(action, xNorm, yNorm)
@@ -251,8 +195,7 @@ class DisplayLinkClient(
         }
         if (!forceImmediate) {
             val now = SystemClock.elapsedRealtime()
-            val minGap = if (activeTransport == DisplayLinkProtocol.TRANSPORT_BLUETOOTH) 16L else 6L
-            if (now - lastGamepadSentMs < minGap) return
+            if (now - lastGamepadSentMs < 6L) return
             lastGamepadSentMs = now
         }
         val payload = DisplayLinkProtocol.encodeGamepadPayload(buttons, dpadMask, lx, ly, rx, ry, lt, rt)
@@ -267,26 +210,13 @@ class DisplayLinkClient(
     fun disconnect() {
         val wasStreaming = streaming
         val dst = hostAddress
-        val outBt = btOutStream
-        val mode = activeTransport
         streaming = false
-        if (wasStreaming) {
+        if (wasStreaming && dst != null) {
             val bye = DisplayLinkProtocol.packPacket(DisplayLinkProtocol.TYPE_BYE)
             runCatching {
                 sendExecutor.execute {
-                    if (mode == DisplayLinkProtocol.TRANSPORT_BLUETOOTH) {
-                        runCatching {
-                            synchronized(btWriteLock) {
-                                outBt?.let {
-                                    DisplayLinkProtocol.writeStreamFrame(it, bye)
-                                    it.flush()
-                                }
-                            }
-                        }
-                    } else if (dst != null) {
-                        runCatching {
-                            streamSocket?.send(DatagramPacket(bye, bye.size, dst, hostPort))
-                        }
+                    runCatching {
+                        streamSocket?.send(DatagramPacket(bye, bye.size, dst, hostPort))
                     }
                 }
             }
@@ -295,9 +225,6 @@ class DisplayLinkClient(
         pingThread = null
         runCatching { streamSocket?.close() }
         streamSocket = null
-        runCatching { btSocket?.close() }
-        btSocket = null
-        btOutStream = null
         streamThread?.interrupt()
         streamThread = null
         audioPlayer.stop()
@@ -356,7 +283,14 @@ class DisplayLinkClient(
                     }
                 }
                 val staleBefore = now - 4_500L
-                val removed = hosts.entries.removeIf { it.value.seenAtMs < staleBefore }
+                var removed = false
+                val it = hosts.entries.iterator()
+                while (it.hasNext()) {
+                    if (it.next().value.seenAtMs < staleBefore) {
+                        it.remove()
+                        removed = true
+                    }
+                }
                 if (removed) notifyHosts()
             }
 
@@ -398,8 +332,9 @@ class DisplayLinkClient(
 
         val sock = try {
             DatagramSocket().apply {
-                receiveBufferSize = 512 * 1024
-                sendBufferSize = 64 * 1024
+                runCatching { receiveBufferSize = 512 * 1024 }
+                runCatching { sendBufferSize = 64 * 1024 }
+                runCatching { trafficClass = 0xB8 }
                 soTimeout = 400
             }
         } catch (t: Throwable) {
@@ -500,121 +435,6 @@ class DisplayLinkClient(
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun runBluetoothStreamLoop(deviceAddress: String, pin: String) {
-        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
-        val adapter = runCatching { BluetoothAdapter.getDefaultAdapter() }.getOrNull()
-        if (adapter == null || !adapter.isEnabled) {
-            fail("Turn on Bluetooth on both phone and tablet first")
-            return
-        }
-        val dev = try {
-            adapter.getRemoteDevice(deviceAddress)
-        } catch (t: Throwable) {
-            fail("Invalid Bluetooth device: $deviceAddress")
-            return
-        }
-        val sock = try {
-            runCatching { adapter.cancelDiscovery() }
-            dev.createInsecureRfcommSocketToServiceRecord(DisplayLinkProtocol.BT_SERVICE_UUID)
-        } catch (se: SecurityException) {
-            fail("Grant Bluetooth permission to connect")
-            return
-        } catch (t: Throwable) {
-            fail("Could not create Bluetooth socket: ${t.message}")
-            return
-        }
-        btSocket = sock
-
-        try {
-            sock.connect()
-        } catch (se: SecurityException) {
-            fail("Bluetooth permission denied")
-            return
-        } catch (t: Throwable) {
-            fail("Bluetooth connect failed. Make sure Bluetooth mode is ON inside Orion on the phone.")
-            return
-        }
-        if (!streaming) return
-
-        val input = sock.inputStream
-        val output = sock.outputStream
-        btOutStream = output
-
-        val myName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
-        val helloPayload = DisplayLinkProtocol.encodeHelloPayload(myName, pin)
-        val helloPkt = DisplayLinkProtocol.packPacket(DisplayLinkProtocol.TYPE_HELLO, payload = helloPayload)
-        try {
-            synchronized(btWriteLock) {
-                DisplayLinkProtocol.writeStreamFrame(output, helloPkt)
-                output.flush()
-            }
-        } catch (t: Throwable) {
-            fail("Bluetooth handshake write failed: ${t.message}")
-            return
-        }
-
-        var handshakeAck: DisplayLinkProtocol.HelloAck? = null
-        val waitStart = SystemClock.elapsedRealtime()
-        while (streaming && handshakeAck == null) {
-            if (SystemClock.elapsedRealtime() - waitStart > 6_000L) {
-                fail("Timed out waiting for Bluetooth Display Link host")
-                return
-            }
-            val frame = try {
-                DisplayLinkProtocol.readStreamFrame(input)
-            } catch (t: Throwable) {
-                if (streaming) fail("Bluetooth handshake failed: ${t.message}")
-                return
-            } ?: break
-            val hdr = DisplayLinkProtocol.parseHeader(frame, frame.size) ?: continue
-            if (hdr.type == DisplayLinkProtocol.TYPE_HELLO_ACK) {
-                val parsed = DisplayLinkProtocol.parseHelloAck(frame, hdr.payloadOffset, hdr.payloadLength)
-                if (parsed != null) {
-                    if (!parsed.ok) {
-                        fail(parsed.error.ifBlank { "Host rejected connection" })
-                        return
-                    }
-                    handshakeAck = parsed
-                }
-            }
-        }
-
-        val info = handshakeAck ?: return
-        if (!streaming) return
-        beginStreamPlayback(info)
-
-        var framesInWindow = 0
-        var bytesInWindow = 0L
-        var statWindowStart = SystemClock.elapsedRealtime()
-
-        while (streaming) {
-            try {
-                val frame = DisplayLinkProtocol.readStreamFrame(input) ?: break
-                val now = SystemClock.elapsedRealtime()
-                bytesInWindow += frame.size
-                val hdr = DisplayLinkProtocol.parseHeader(frame, frame.size) ?: continue
-                val res = handleIncomingPacket(hdr, frame, info, now)
-                if (res < 0) return
-                framesInWindow += res
-
-                val elapsed = now - statWindowStart
-                if (elapsed >= 500L) {
-                    val fpsNow = (framesInWindow * 1000f / elapsed).toInt()
-                    val mbpsNow = (bytesInWindow * 8f / (elapsed / 1000f)) / 1_000_000f
-                    framesInWindow = 0
-                    bytesInWindow = 0L
-                    statWindowStart = now
-                    emitStats(fpsNow, mbpsNow)
-                }
-            } catch (t: Throwable) {
-                if (streaming) fail("Bluetooth connection lost: ${t.message}")
-                return
-            }
-        }
-        if (streaming) fail("Bluetooth stream ended")
-    }
-
     private fun beginStreamPlayback(info: DisplayLinkProtocol.HelloAck) {
         synchronized(surfaceLock) {
             ack = info
@@ -705,9 +525,6 @@ class DisplayLinkClient(
         pingThread = null
         runCatching { streamSocket?.close() }
         streamSocket = null
-        runCatching { btSocket?.close() }
-        btSocket = null
-        btOutStream = null
         audioPlayer.stop()
         synchronized(surfaceLock) {
             videoDecoder.release()
@@ -721,21 +538,10 @@ class DisplayLinkClient(
 
     private fun sendControlPacketAsync(data: ByteArray) {
         if (sendExecutor.isShutdown) return
-        val mode = activeTransport
         sendExecutor.execute {
-            if (mode == DisplayLinkProtocol.TRANSPORT_BLUETOOTH) {
-                val out = btOutStream ?: return@execute
-                runCatching {
-                    synchronized(btWriteLock) {
-                        DisplayLinkProtocol.writeStreamFrame(out, data)
-                        out.flush()
-                    }
-                }
-            } else {
-                val dst = hostAddress ?: return@execute
-                runCatching {
-                    streamSocket?.send(DatagramPacket(data, data.size, dst, hostPort))
-                }
+            val dst = hostAddress ?: return@execute
+            runCatching {
+                streamSocket?.send(DatagramPacket(data, data.size, dst, hostPort))
             }
         }
     }
@@ -758,7 +564,7 @@ class DisplayLinkClient(
             pingMs = pingMs,
             droppedFrames = droppedTotal,
             audioActive = audioActive && !audioMuted,
-            transportMode = activeTransport,
+            transportMode = DisplayLinkProtocol.TRANSPORT_WIFI,
             gamepadActive = gamepadActive,
             message = lastMessage,
         )

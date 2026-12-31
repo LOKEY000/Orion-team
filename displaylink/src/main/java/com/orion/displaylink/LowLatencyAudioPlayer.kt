@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
 import android.util.Log
@@ -35,13 +36,7 @@ class LowLatencyAudioPlayer {
             byteArrayOf(0x11.toByte(), 0x90.toByte())
         }
         return try {
-            val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, CHANNELS)
-            format.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-            format.setByteBuffer("csd-0", ByteBuffer.wrap(cfg))
-
-            val mc = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
-            mc.configure(format, null, null, 0)
-            mc.start()
+            val mc = openAacDecoder(cfg) ?: return false
 
             val minBuf = AudioTrack.getMinBufferSize(
                 SAMPLE_RATE,
@@ -50,7 +45,62 @@ class LowLatencyAudioPlayer {
             ).coerceAtLeast(8192)
             val bufBytes = maxOf(minBuf * 2, 8192)
 
-            val at = if (Build.VERSION.SDK_INT >= 26) {
+            val at = createAudioTrack(bufBytes)
+            at.play()
+
+            codec = mc
+            track = at
+            running = true
+            worker = Thread(::runLoop, "DL-AudioPlayer").apply { start() }
+            true
+        } catch (t: Throwable) {
+            Log.w(TAG, "Audio player init failed: $t")
+            stop()
+            false
+        }
+    }
+
+    private fun openAacDecoder(cfg: ByteArray): MediaCodec? {
+        val candidates = ArrayList<String?>().apply {
+            add(null)
+            runCatching {
+                for (info in MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos) {
+                    if (!info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_AUDIO_AAC, ignoreCase = true) }) {
+                        add(info.name)
+                    }
+                }
+            }
+        }
+        val formats = listOf(
+            MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, CHANNELS).apply {
+                setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(MediaFormat.KEY_IS_ADTS, 0)
+                setByteBuffer("csd-0", ByteBuffer.wrap(cfg))
+            },
+            MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, SAMPLE_RATE, CHANNELS).apply {
+                setByteBuffer("csd-0", ByteBuffer.wrap(cfg))
+            },
+        )
+        for (name in candidates) {
+            for (fmt in formats) {
+                var mc: MediaCodec? = null
+                try {
+                    mc = if (name != null) MediaCodec.createByCodecName(name) else MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+                    mc.configure(fmt, null, null, 0)
+                    mc.start()
+                    return mc
+                } catch (t: Throwable) {
+                    Log.w(TAG, "AAC decoder (${name ?: "default"}) configure failed: $t")
+                    runCatching { mc?.release() }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun createAudioTrack(bufBytes: Int): AudioTrack {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val lowLatency = runCatching {
                 AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
@@ -69,35 +119,46 @@ class LowLatencyAudioPlayer {
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                     .build()
-            } else {
-                @Suppress("DEPRECATION")
-                AudioTrack(
-                    AudioManager.STREAM_MUSIC,
-                    SAMPLE_RATE,
-                    AudioFormat.CHANNEL_OUT_STEREO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    bufBytes,
-                    AudioTrack.MODE_STREAM,
-                )
-            }
-            at.play()
-
-            codec = mc
-            track = at
-            running = true
-            worker = Thread(::runLoop, "DL-AudioPlayer").apply { start() }
-            true
-        } catch (t: Throwable) {
-            Log.w(TAG, "Audio player init failed: $t")
-            stop()
-            false
+            }.getOrNull()
+            if (lowLatency != null) return lowLatency
         }
+        if (Build.VERSION.SDK_INT >= 23) {
+            val modern = runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_GAME)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build(),
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                            .build(),
+                    )
+                    .setBufferSizeInBytes(bufBytes)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+            }.getOrNull()
+            if (modern != null) return modern
+        }
+        @Suppress("DEPRECATION")
+        return AudioTrack(
+            AudioManager.STREAM_MUSIC,
+            SAMPLE_RATE,
+            AudioFormat.CHANNEL_OUT_STEREO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            bufBytes,
+            AudioTrack.MODE_STREAM,
+        )
     }
 
     fun offer(aacFrame: ByteArray) {
         if (!running || aacFrame.isEmpty()) return
-        // Keep queue ultra shallow so audio never builds multi-hundred-millisecond lag.
-        while (queue.size >= 5) {
+        // Keep queue ultra shallow so audio never builds noticeable lag behind video.
+        while (queue.size >= 3) {
             queue.poll()
         }
         queue.offer(aacFrame)

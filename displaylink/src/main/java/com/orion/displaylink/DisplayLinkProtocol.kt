@@ -407,8 +407,9 @@ object DisplayLinkProtocol {
     }
 
     /**
-     * Computes hardware-encoder-friendly 16-pixel-aligned dimensions preserving the active game's
-     * aspect ratio without shrinking 720p into 576p or emitting non-16-aligned heights like 540.
+     * Computes hardware-encoder-friendly aligned dimensions preserving the active game's aspect
+     * ratio on both 16:9 screens and ultrawide 19.5:9/20:9/21:9 phones without crushing 720p into
+     * 576p or 1080p into 864p.
      */
     fun computeAlignedStreamSize(srcW: Int, srcH: Int, targetShort: Int, maxLong: Int): Pair<Int, Int> {
         val safeW = srcW.coerceAtLeast(16)
@@ -432,13 +433,15 @@ object DisplayLinkProtocol {
                 w = Math.round(w * shrink)
             }
         }
-        fun align16(v: Int, cap: Int): Int {
-            var a = (((v + 8) / 16) * 16).coerceAtLeast(16)
-            if (cap >= 16 && a > cap) a = ((cap / 16) * 16).coerceAtLeast(16)
+        fun alignStep(v: Int, step: Int, cap: Int): Int {
+            var a = (((v + step / 2) / step) * step).coerceAtLeast(16)
+            if (cap >= 16 && a > cap) a = ((cap / step) * step).coerceAtLeast(16)
             return a
         }
-        val outW = align16(w, maxLong)
-        val outH = align16(h, maxLong)
+        val stepW = if (w == 1080) 8 else 16
+        val stepH = if (h == 1080) 8 else 16
+        val outW = alignStep(w, stepW, maxLong)
+        val outH = alignStep(h, stepH, maxLong)
         return outW to outH
     }
 

@@ -1,19 +1,17 @@
 package com.orion.displaylink
 
-import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
-import android.bluetooth.BluetoothAdapter
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.text.InputType
 import android.util.TypedValue
 import android.view.Gravity
@@ -36,10 +34,9 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Lightweight, Compose-free Android Activity designed to run smoothly even on 3 GB RAM / Snapdragon
- * 4xx tablets (Android 6.0+). Supports Wi-Fi / Phone Hotspot AND offline Bluetooth RFCOMM modes,
- * shows only the active transport's controls, decodes H.264 + AAC on a SurfaceView, and forwards
- * tablet touch plus connected Bluetooth / USB controller input back to Orion on the phone.
+ * Lightweight, Compose-free Android Activity designed to run cleanly on every Android 5.0+ device
+ * (phones, low-RAM tablets, foldables, and Android TV boxes). Discovers Orion hosts over LAN or
+ * Phone Hotspot UDP, decodes H.264 + AAC on a SurfaceView, and forwards touch + controller input.
  */
 class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, SurfaceHolder.Callback {
 
@@ -47,16 +44,9 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
     private var multicastLock: WifiManager.MulticastLock? = null
 
     private lateinit var lobbyContainer: ScrollView
-    private lateinit var wifiTabBtn: Button
-    private lateinit var btTabBtn: Button
     private lateinit var wifiSection: LinearLayout
-    private lateinit var btSection: LinearLayout
     private lateinit var hostsContainer: LinearLayout
     private lateinit var scanningText: TextView
-    private lateinit var btDevicesContainer: LinearLayout
-    private lateinit var btEmptyText: TextView
-    private lateinit var btPermBtn: Button
-    private lateinit var btPinInput: EditText
     private lateinit var statusBanner: TextView
     private lateinit var ipInput: EditText
     private lateinit var pinInput: EditText
@@ -70,7 +60,6 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
     private lateinit var muteBtn: Button
     private lateinit var scaleBtn: Button
 
-    private var selectedTransport = DisplayLinkProtocol.TRANSPORT_WIFI
     private var streamW = 16
     private var streamH = 9
     private var fillScreen = false
@@ -78,7 +67,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
     private var padEnabled = true
     private var showPill = true
 
-    // Tablet physical/Bluetooth gamepad snapshot forwarded to phone
+    // Physical/Bluetooth gamepad snapshot forwarded to phone
     private var gpButtons = 0
     private var gpDpadMask = 0
     private var gpLx = 0f
@@ -94,7 +83,6 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        selectedTransport = prefs.getInt("last_transport", DisplayLinkProtocol.TRANSPORT_WIFI)
         client = DisplayLinkClient(this)
         acquireMulticastLock()
 
@@ -106,12 +94,10 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         buildPlayUi(root)
         setContentView(root)
         applyImmersiveUi()
-        applyTransportTab(DisplayLinkProtocol.TRANSPORT_WIFI, fromUser = false)
 
         val autoIp = intent?.getStringExtra(EXTRA_HOST_IP).orEmpty()
         val autoPin = intent?.getStringExtra(EXTRA_PIN).orEmpty()
         if (autoIp.isNotBlank()) {
-            applyTransportTab(DisplayLinkProtocol.TRANSPORT_WIFI, fromUser = false)
             ipInput.setText(autoIp)
             pinInput.setText(autoPin)
             startWifiStream(autoIp, DisplayLinkProtocol.DEFAULT_STREAM_PORT, autoPin, null)
@@ -139,11 +125,15 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         super.onDestroy()
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_BT_CONNECT && selectedTransport == DisplayLinkProtocol.TRANSPORT_BLUETOOTH) {
-            refreshBluetoothList()
-        }
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersiveUi()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyImmersiveUi()
+        surfaceView.post { updateSurfaceLayout() }
     }
 
     @Deprecated("Deprecated in Java")
@@ -193,7 +183,8 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         if (width > 0 && height > 0) {
             streamW = width
             streamH = height
-            updateSurfaceLayout()
+            applyStreamOrientation(width > height)
+            surfaceView.post { updateSurfaceLayout() }
         }
     }
 
@@ -204,6 +195,9 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
             return
         }
         scanningText.visibility = View.GONE
+        if (statusBanner.visibility == View.VISIBLE && statusBanner.currentTextColor != Color.parseColor("#FCA5A5")) {
+            statusBanner.visibility = View.GONE
+        }
         for (host in hosts) {
             hostsContainer.addView(buildHostCard(host))
         }
@@ -223,16 +217,17 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
                     lobbyContainer.visibility = View.GONE
                     playContainer.visibility = View.VISIBLE
                     client.stopDiscovery()
-                    updateSurfaceLayout()
+                    applyStreamOrientation(streamW >= streamH)
+                    surfaceView.post { updateSurfaceLayout() }
                 }
                 statsPill.visibility = if (showPill) View.VISIBLE else View.GONE
-                val resTag = if (stats.height > 0) "${stats.height}p" else ""
+                val resTag = if (stats.width > 0 && stats.height > 0) "${stats.width}x${stats.height}" else if (stats.height > 0) "${stats.height}p" else ""
                 val modeTag = "Wi-Fi"
                 val padTag = if (stats.gamepadActive && padEnabled) " · PAD" else ""
                 val dropTag = if (stats.droppedFrames > 0) " · drop ${stats.droppedFrames}" else ""
                 statsPill.text = String.format(
                     Locale.US,
-                    "%s %s %d FPS · %dms · %.1f Mbps%s%s",
+                    "%s %s · %d FPS · %dms · %.1f Mbps%s%s",
                     modeTag,
                     resTag,
                     stats.fps,
@@ -246,6 +241,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
             DisplayLinkClient.State.ERROR -> {
                 playContainer.visibility = View.GONE
                 lobbyContainer.visibility = View.VISIBLE
+                applyStreamOrientation(false)
                 client.startDiscovery()
                 statusBanner.visibility = View.VISIBLE
                 statusBanner.text = stats.message.ifBlank { "Connection failed" }
@@ -255,6 +251,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
             DisplayLinkClient.State.DISCONNECTED, DisplayLinkClient.State.IDLE -> {
                 playContainer.visibility = View.GONE
                 lobbyContainer.visibility = View.VISIBLE
+                applyStreamOrientation(false)
                 client.startDiscovery()
             }
         }
@@ -292,32 +289,6 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         headerRow.addView(pillButton("Close", "#1E293B", "#CBD5E1") { finish() })
         content.addView(headerRow)
 
-        val modeBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(4), dp(4), dp(4), dp(4))
-            background = roundedBox("#111827", "#1F2937", 999)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(12)
-                bottomMargin = dp(12)
-            }
-        }
-        wifiTabBtn = Button(this).apply {
-            text = "Wi-Fi / Hotspot"
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { applyTransportTab(DisplayLinkProtocol.TRANSPORT_WIFI, fromUser = true) }
-        }
-        btTabBtn = Button(this).apply {
-            text = "Bluetooth (Offline)"
-            isAllCaps = false
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener { applyTransportTab(DisplayLinkProtocol.TRANSPORT_BLUETOOTH, fromUser = true) }
-        }
-        modeBar.addView(wifiTabBtn)
-        modeBar.addView(btTabBtn)
-
         statusBanner = TextView(this).apply {
             visibility = View.GONE
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
@@ -325,6 +296,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
             background = roundedBox("#172033", "#334155", 10)
         }
         content.addView(statusBanner, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(12)
             bottomMargin = dp(12)
         })
 
@@ -398,184 +370,15 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         manualCard.addView(connectBtn)
         wifiSection.addView(manualCard)
         wifiSection.addView(TextView(this).apply {
-            text = "Tip: Phone Hotspot uses zero mobile data and gives full 720p60 speed even offline. Any Bluetooth/USB controller paired to this tablet also controls your phone game."
+            text = "Tip: Phone Hotspot uses zero mobile data and streams up to 1080p60 even offline. Any Bluetooth/USB controller connected to this device controls your phone game."
             setTextColor(Color.parseColor("#64748B"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             setPadding(0, dp(12), 0, 0)
         })
         content.addView(wifiSection)
 
-        // ---------------- Bluetooth offline section ----------------
-        btSection = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-        }
-        val btTopRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 0, 0, dp(8))
-        }
-        btTopRow.addView(sectionTitle("PAIRED PHONE DEVICES").apply {
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        })
-        btPermBtn = pillButton("Allow Bluetooth", "#B45309", "#FEF3C7") {
-            requestBtPermissionIfNeeded()
-        }.apply { visibility = View.GONE }
-        btTopRow.addView(btPermBtn)
-        btTopRow.addView(pillButton("Pair Device", "#1E293B", "#CBD5E1") {
-            runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = dp(6)
-            }
-        })
-        btTopRow.addView(pillButton("Refresh", "#1E293B", "#7DD3FC") {
-            refreshBluetoothList()
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                marginStart = dp(6)
-            }
-        })
-        btSection.addView(btTopRow)
-
-        val btPinCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = roundedBox("#111827", "#1F2937", 12)
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(10)
-            }
-        }
-        btPinCard.addView(TextView(this).apply {
-            text = "Optional PIN:"
-            setTextColor(Color.parseColor("#94A3B8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(0, 0, dp(8), 0)
-        })
-        btPinInput = EditText(this).apply {
-            hint = "Leave blank if off"
-            setText(prefs.getString("last_pin", ""))
-            setTextColor(Color.WHITE)
-            setHintTextColor(Color.parseColor("#64748B"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            inputType = InputType.TYPE_CLASS_NUMBER
-            setBackgroundColor(Color.TRANSPARENT)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        btPinCard.addView(btPinInput)
-        btSection.addView(btPinCard)
-
-        btEmptyText = TextView(this).apply {
-            text = "No paired devices found. Pair your phone and tablet in Android Bluetooth settings, turn on Bluetooth Display Link on your phone, then tap Refresh."
-            setTextColor(Color.parseColor("#94A3B8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            background = roundedBox("#111827", "#1F2937", 12)
-        }
-        btSection.addView(btEmptyText)
-        btDevicesContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        btSection.addView(btDevicesContainer)
-        btSection.addView(TextView(this).apply {
-            text = "Offline fallback (~360p-480p): Classic Bluetooth carries ~1.5 Mbps total, so use Wi-Fi / Phone Hotspot (zero mobile data) whenever you want crisp 60 FPS gaming."
-            setTextColor(Color.parseColor("#64748B"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setPadding(0, dp(12), 0, 0)
-        })
-        content.addView(btSection)
-
         lobbyContainer.addView(content)
         root.addView(lobbyContainer, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-    }
-
-    private fun applyTransportTab(mode: Int, fromUser: Boolean) {
-        selectedTransport = mode
-        prefs.edit().putInt("last_transport", mode).apply()
-        val isWifi = mode == DisplayLinkProtocol.TRANSPORT_WIFI
-        wifiSection.visibility = if (isWifi) View.VISIBLE else View.GONE
-        btSection.visibility = if (isWifi) View.GONE else View.VISIBLE
-
-        wifiTabBtn.background = roundedBox(if (isWifi) "#0284C7" else "#111827", if (isWifi) "#38BDF8" else "#111827", 999)
-        wifiTabBtn.setTextColor(Color.parseColor(if (isWifi) "#FFFFFF" else "#94A3B8"))
-        btTabBtn.background = roundedBox(if (!isWifi) "#0284C7" else "#111827", if (!isWifi) "#38BDF8" else "#111827", 999)
-        btTabBtn.setTextColor(Color.parseColor(if (!isWifi) "#FFFFFF" else "#94A3B8"))
-
-        if (isWifi) {
-            client.startDiscovery()
-        } else {
-            client.stopDiscovery()
-            if (fromUser) requestBtPermissionIfNeeded()
-            refreshBluetoothList()
-        }
-    }
-
-    private fun hasBtPermission(): Boolean =
-        Build.VERSION.SDK_INT < 31 ||
-            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-
-    private fun requestBtPermissionIfNeeded(): Boolean {
-        if (hasBtPermission()) return true
-        if (Build.VERSION.SDK_INT >= 31) {
-            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), REQ_BT_CONNECT)
-        }
-        return false
-    }
-
-    private fun refreshBluetoothList() {
-        btDevicesContainer.removeAllViews()
-        val adapter = runCatching { BluetoothAdapter.getDefaultAdapter() }.getOrNull()
-        val hasPerm = hasBtPermission()
-        btPermBtn.visibility = if (hasPerm) View.GONE else View.VISIBLE
-        if (!hasPerm) {
-            btEmptyText.visibility = View.VISIBLE
-            btEmptyText.text = "Tap 'Allow Bluetooth' so Orion Display can list your paired phone."
-            return
-        }
-        if (adapter == null || !adapter.isEnabled) {
-            btEmptyText.visibility = View.VISIBLE
-            btEmptyText.text = "Bluetooth is turned off on this tablet. Enable Bluetooth and pair your phone first."
-            return
-        }
-        val paired = client.pairedBluetoothDevices()
-        if (paired.isEmpty()) {
-            btEmptyText.visibility = View.VISIBLE
-            btEmptyText.text = "No paired devices yet. Tap 'Pair Device', pair your phone, then tap Refresh."
-            return
-        }
-        btEmptyText.visibility = View.GONE
-        for (dev in paired) {
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                background = roundedBox("#131C2E", "#253349", 12)
-                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = dp(8)
-                }
-            }
-            val infoCol = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            infoCol.addView(TextView(this).apply {
-                text = dev.name
-                setTextColor(Color.parseColor("#F8FAFC"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                typeface = Typeface.DEFAULT_BOLD
-            })
-            infoCol.addView(TextView(this).apply {
-                text = "${dev.address} · Paired Bluetooth"
-                setTextColor(Color.parseColor("#94A3B8"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            })
-            card.addView(infoCol)
-            card.addView(pillButton("Connect", "#0EA5E9", "#081018") {
-                val pin = btPinInput.text.toString().trim()
-                prefs.edit().putString("last_pin", pin).apply()
-                client.connectBluetooth(dev.address, dev.name, pin)
-            })
-            btDevicesContainer.addView(card)
-        }
     }
 
     private fun buildHostCard(host: DisplayLinkProtocol.DiscoveredHost): View {
@@ -622,7 +425,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
             hint = "4-digit PIN"
             setText(prefs.getString("last_pin", ""))
         }
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Enter PIN for ${host.name}")
             .setView(box)
             .setPositiveButton("Connect") { _, _ ->
@@ -857,6 +660,17 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         client.disconnect()
     }
 
+    private fun applyStreamOrientation(landscape: Boolean) {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 24 && isInMultiWindowMode) return
+            requestedOrientation = if (landscape) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+
     private fun updateSurfaceLayout() {
         val parentW = playContainer.width
         val parentH = playContainer.height
@@ -886,6 +700,7 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
     private fun pillButton(label: String, bgHex: String, fgHex: String, onClick: () -> Unit) = Button(this).apply {
         text = label
         isAllCaps = false
+        isFocusable = true
         setTextColor(Color.parseColor(fgHex))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         setPadding(dp(12), dp(6), dp(12), dp(6))
@@ -893,13 +708,20 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
         minimumHeight = 0
         minWidth = 0
         minimumWidth = 0
-        background = roundedBox(bgHex, "#334155", 999)
+        background = focusableRoundedBox(bgHex, "#334155", 999)
         setOnClickListener { onClick() }
     }
 
-    private fun roundedBox(fillHex: String, strokeHex: String, radiusDp: Int) = GradientDrawable().apply {
+    private fun focusableRoundedBox(fillHex: String, strokeHex: String, radiusDp: Int): StateListDrawable =
+        StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), roundedBox(fillHex, "#7DD3FC", radiusDp, strokeWidthDp = 2))
+            addState(intArrayOf(android.R.attr.state_pressed), roundedBox(fillHex, "#38BDF8", radiusDp, strokeWidthDp = 2))
+            addState(intArrayOf(), roundedBox(fillHex, strokeHex, radiusDp, strokeWidthDp = 1))
+        }
+
+    private fun roundedBox(fillHex: String, strokeHex: String, radiusDp: Int, strokeWidthDp: Int = 1) = GradientDrawable().apply {
         setColor(Color.parseColor(fillHex))
-        setStroke(dp(1), Color.parseColor(strokeHex))
+        setStroke(dp(strokeWidthDp), Color.parseColor(strokeHex))
         cornerRadius = dp(radiusDp).toFloat()
     }
 
@@ -916,10 +738,19 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
     }
 
     private fun applyImmersiveUi() {
+        if (Build.VERSION.SDK_INT >= 28) {
+            runCatching {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+        }
         if (Build.VERSION.SDK_INT >= 30) {
-            window.insetsController?.let {
-                it.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            runCatching {
+                window.insetsController?.let {
+                    it.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                    it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                }
             }
         } else {
             @Suppress("DEPRECATION")
@@ -935,7 +766,6 @@ class DisplayLinkReceiverActivity : Activity(), DisplayLinkClient.Listener, Surf
     }
 
     companion object {
-        private const val REQ_BT_CONNECT = 4102
         const val EXTRA_HOST_IP = "host_ip"
         const val EXTRA_PIN = "pin"
     }

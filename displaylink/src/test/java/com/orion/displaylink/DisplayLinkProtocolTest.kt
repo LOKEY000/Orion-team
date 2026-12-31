@@ -134,7 +134,7 @@ class DisplayLinkProtocolTest {
     }
 
     @Test
-    fun bluetoothStreamFramingAndPingDropsRoundTrip() {
+    fun streamFramingAndPingDropsRoundTrip() {
         val pingBytes = DisplayLinkProtocol.encodePingWithDrops(987654321L, 7)
         val pingPkt = DisplayLinkProtocol.packPacket(DisplayLinkProtocol.TYPE_PING, payload = pingBytes)
         val bOut = java.io.ByteArrayOutputStream()
@@ -149,10 +149,22 @@ class DisplayLinkProtocolTest {
     }
 
     @Test
-    fun alignedStreamDimensionsProduce16pxMultiplesWithoutShrinking720p() {
-        val hd = DisplayLinkProtocol.computeAlignedStreamSize(1920, 1080, 720, 1280)
+    fun alignedStreamDimensionsProduceExactStandardAndUltrawideSizes() {
+        val hd = DisplayLinkProtocol.computeAlignedStreamSize(1920, 1080, 720, 1728)
         assertEquals(1280, hd.first)
         assertEquals(720, hd.second)
+
+        val uw720 = DisplayLinkProtocol.computeAlignedStreamSize(2400, 1080, 720, 1728)
+        assertEquals(1600, uw720.first)
+        assertEquals(720, uw720.second)
+
+        val fhd169 = DisplayLinkProtocol.computeAlignedStreamSize(1920, 1080, 1080, 2560)
+        assertEquals(1920, fhd169.first)
+        assertEquals(1080, fhd169.second)
+
+        val uw1080 = DisplayLinkProtocol.computeAlignedStreamSize(2400, 1080, 1080, 2560)
+        assertEquals(2400, uw1080.first)
+        assertEquals(1080, uw1080.second)
 
         val fast = DisplayLinkProtocol.computeAlignedStreamSize(1920, 1080, 544, 1280)
         assertEquals(960, fast.first)
@@ -161,13 +173,9 @@ class DisplayLinkProtocolTest {
         assertEquals(0, fast.second % 16)
 
         val ultraWide544 = DisplayLinkProtocol.computeAlignedStreamSize(2400, 1080, 544, 1280)
+        assertEquals(1216, ultraWide544.first)
+        assertEquals(544, ultraWide544.second)
         assertEquals(0, ultraWide544.first % 16)
         assertEquals(0, ultraWide544.second % 16)
-
-        val bt480 = DisplayLinkProtocol.computeAlignedStreamSize(1920, 1080, 480, 864)
-        assertEquals(848, bt480.first)
-        assertEquals(480, bt480.second)
-        assertEquals(0, bt480.first % 16)
-        assertEquals(0, bt480.second % 16)
     }
 }
